@@ -9,6 +9,8 @@ the whole retrieval path is deterministic and testable with no model involved.
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.search.years import YearRange
+
 
 @dataclass(frozen=True)
 class SearchRequest:
@@ -46,6 +48,11 @@ class Candidate:
     bm25: float
     confirm_boost: float
     state_boost: float
+
+    # The period the title refers to. DISPLAY ONLY - deliberately absent
+    # from `score`, because a recency weight cannot be chosen honestly
+    # without an eval set of questions with known-correct datasets.
+    coverage: YearRange | None = None
 
     @property
     def score(self) -> float:

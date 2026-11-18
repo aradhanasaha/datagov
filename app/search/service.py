@@ -27,6 +27,7 @@ from sqlalchemy.types import Text
 from app.db.session import session_scope
 from app.search.bm25 import bm25_score, confirm_boost, relaxation_order, state_boost
 from app.search.types import Candidate, SearchRequest, SearchResult
+from app.search.years import extract_years
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,7 @@ def _build_candidate(row: Any, dfs: dict[str, int], n_docs: int, avgdl: float) -
         bm25=bm25_score(tfs, dfs, n_docs, doc_len, avgdl),
         confirm_boost=confirm_boost(int(row.confirm_count or 0)),
         state_boost=state_boost(bool(row.mentions_state)),
+        coverage=extract_years(row.title),
     )
 
 

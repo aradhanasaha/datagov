@@ -11,6 +11,7 @@ because search() never sees a raw sentence.
 import argparse
 import asyncio
 import sys
+import textwrap
 
 from app.search.service import search
 from app.search.types import SearchRequest, SearchResult
@@ -45,8 +46,15 @@ def _render(result: SearchResult, state: str | None) -> None:
 
     for i, c in enumerate(result.candidates, 1):
         publisher = ", ".join(c.org[:2]) or "unknown publisher"
-        print(f"  {i}. {c.title[:88]}")
-        print(f"     {publisher}")
+        # Titles average 109 characters and 64% exceed 88, with the
+        # distinguishing part (district, year, state) often at the END.
+        # Truncating made unrelated datasets look like identical duplicates.
+        wrapped = textwrap.wrap(c.title, width=96) or [""]
+        print(f"  {i}. {wrapped[0]}")
+        for line in wrapped[1:]:
+            print(f"     {line}")
+        period = f"  [{c.coverage}]" if c.coverage else ""
+        print(f"     {publisher}{period}")
         cols = [str(f.get("name", "")) for f in c.fields][:6]
         print(f"     columns: {', '.join(cols)}")
         print(
