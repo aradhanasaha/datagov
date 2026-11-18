@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 from tenacity import (
+    RetryCallState,
     retry,
     retry_if_exception_type,
     stop_after_attempt,
@@ -35,6 +36,22 @@ _BASE_PARAMS: dict[str, Any] = {
 }
 
 RETRYABLE = (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError)
+
+
+def _log_retry(state: RetryCallState) -> None:
+    """Make retries audible.
+
+    Without this a failed page is refetched silently and the only trace is a
+    duplicated httpx log line, which is far too easy to miss.
+    """
+    exc = state.outcome.exception() if state.outcome else None
+    logger.warning(
+        "/lists request failed (attempt %s): %s: %s - retrying",
+        state.attempt_number,
+        type(exc).__name__,
+        exc,
+    )
+
 
 # data.gov.in stalls requests that carry httpx's default User-Agent
 # ("python-httpx/x.y.z"): verified 2026-11-18, the connection simply hangs
@@ -86,6 +103,7 @@ class OgdListsClient:
         retry=retry_if_exception_type(RETRYABLE),
         stop=stop_after_attempt(4),
         wait=wait_exponential(multiplier=1, min=1, max=20),
+        before_sleep=_log_retry,
         reraise=True,
     )
     async def _get(self, offset: int, limit: int) -> dict[str, Any]:

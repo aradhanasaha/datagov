@@ -4,6 +4,7 @@ Pure functions only: no network, no database. This is the piece that decides
 what text BM25 can ever match on, so it is unit-tested directly.
 """
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,6 +16,52 @@ from typing import Any
 # BM25 vocabulary the title alone does not. Field *ids* are deliberately left
 # out: they are machine slugs that duplicate the names and would inflate term
 # frequencies.
+
+
+# Field names that data.gov.in bolts onto almost every response. They are API
+# plumbing, not anyone's data: `document_id` and `resource_uuid` appear on ~98%
+# of resources, and `Sl. No.` is a row counter carrying no meaning.
+#
+# Why they are removed from search_doc: with no stemming, `document_id` splits
+# into the lexemes "document" and "id", which then sit in 98% of the corpus.
+# BM25 already ignores such terms (their IDF is ~0), but stage-A candidate
+# generation ORs the query terms, so one of these words in a user's question
+# turns an index lookup into a full table scan. Measured on 3,000 rows:
+#   'refineries | crude'            -> Bitmap Index Scan,    12 rows, 0.1 ms
+#   'document | refineries | crude' -> Seq Scan,          2,943 rows, 9.7 ms
+#
+# Removed from the SEARCH TEXT ONLY. `datasets.fields` keeps the full schema,
+# because querying /resource/{id} may still need these columns.
+#
+# Matching is on the whole field name, never a substring, so a real column
+# called "Document Type" is untouched. This list is a judgement call made from
+# a sample skewed towards parliamentary questions, and should be revisited once
+# the full catalog is synced.
+_BLOCKED_FIELD_NAMES = frozenset(
+    {
+        "documentid",
+        "resourceuuid",
+        "slno",
+        "sno",
+        "srno",
+        "serialno",
+        "serialnumber",
+    }
+)
+
+
+def _field_name_key(name: str) -> str:
+    """Fold a field name for blocklist comparison.
+
+    Case and punctuation vary across the catalog ("Sl. No.", "Sl.No.",
+    "S. No."), so compare on letters and digits alone.
+    """
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
+def is_blocked_field(name: str) -> bool:
+    """True when a field name is API plumbing rather than data vocabulary."""
+    return _field_name_key(name) in _BLOCKED_FIELD_NAMES
 
 
 def _flatten_strings(value: Any) -> list[str]:
@@ -43,14 +90,21 @@ def _epoch_to_datetime(value: Any) -> datetime | None:
 
 
 def field_names(record: dict[str, Any]) -> list[str]:
-    """Human-readable field names from the record's schema."""
+    """Searchable field names from the record's schema.
+
+    Plumbing columns are dropped here; see _BLOCKED_FIELD_NAMES.
+    """
     names: list[str] = []
     for field in record.get("field") or []:
         if not isinstance(field, dict):
             continue
         name = field.get("name") or field.get("id")
-        if isinstance(name, str) and name.strip():
-            names.append(name.strip())
+        if not isinstance(name, str) or not name.strip():
+            continue
+        cleaned = name.strip()
+        if is_blocked_field(cleaned):
+            continue
+        names.append(cleaned)
     return names
 
 

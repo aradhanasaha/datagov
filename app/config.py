@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     # /resource/{resource_id} does.
     datagov_api_key: str | None = None
     ogd_lists_base_url: str = "https://api.data.gov.in/lists"
-    ogd_lists_page_size: int = 1000
+    ogd_lists_page_size: int = 500
     ogd_timeout_seconds: float = 30.0
 
 

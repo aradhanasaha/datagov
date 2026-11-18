@@ -5,7 +5,12 @@ The sample record is the real shape returned by GET /lists, trimmed.
 
 from datetime import UTC
 
-from app.catalog.search_doc import build_search_doc, field_names, normalise_record
+from app.catalog.search_doc import (
+    build_search_doc,
+    field_names,
+    is_blocked_field,
+    normalise_record,
+)
 
 SAMPLE = {
     "index_name": "50876343-1069-4d70-bb69-9a30172ed48c",
@@ -115,3 +120,69 @@ def test_normalise_record_survives_a_bad_timestamp() -> None:
     row = normalise_record(dict(SAMPLE, created="not-a-number"))
     assert row is not None
     assert row["created_at_src"] is None
+
+
+# --- field-name blocklist -------------------------------------------------
+#
+# data.gov.in adds document_id and resource_uuid to ~98% of resources. Left in
+# search_doc they put the lexemes "document", "id", "resource" and "uuid" in
+# nearly every document, which destroys stage-A index selectivity.
+
+
+def test_plumbing_field_names_are_dropped_from_search_doc() -> None:
+    record = {
+        "index_name": "x",
+        "title": "Decisions Challenged Before the High Courts",
+        "field": [
+            {"id": "document_id", "name": "document_id", "type": "double"},
+            {"id": "year", "name": "Year", "type": "keyword"},
+            {"id": "resource_uuid", "name": "resource_uuid", "type": "keyword"},
+        ],
+    }
+    assert field_names(record) == ["Year"]
+    doc = build_search_doc(record)
+    assert "document_id" not in doc
+    assert "resource_uuid" not in doc
+    assert "Year" in doc
+
+
+def test_serial_number_variants_are_all_blocked() -> None:
+    for name in ["Sl. No.", "Sl.No.", "sl_no", "S. No.", "Sr. No.", "SERIAL NO", "Serial Number"]:
+        assert is_blocked_field(name), name
+
+
+def test_blocklist_matches_whole_names_not_substrings() -> None:
+    """The safety rule: a real column must survive even if a blocked name is
+    a substring of it, or it is a substring of a blocked name."""
+    for name in [
+        "Document Type",
+        "Document ID Issued By",
+        "Resource Allocation",
+        "Snowfall",
+        "No. of Questions asked",
+        "Snoqualmie Station",
+    ]:
+        assert not is_blocked_field(name), name
+
+
+def test_real_vocabulary_is_never_blocked() -> None:
+    for name in ["State/UT", "Year", "Subject", "district_name", "state_name", "Commodity"]:
+        assert not is_blocked_field(name), name
+
+
+def test_blocked_fields_are_still_stored_in_the_fields_column() -> None:
+    """Only the search text is filtered. The full schema is kept, because
+    querying /resource/{id} may need those columns."""
+    record = {
+        "index_name": "x",
+        "title": "Some dataset",
+        "field": [
+            {"id": "document_id", "name": "document_id", "type": "double"},
+            {"id": "year", "name": "Year", "type": "keyword"},
+        ],
+    }
+    row = normalise_record(record)
+    assert row is not None
+    assert len(row["fields"]) == 2
+    assert {f["id"] for f in row["fields"]} == {"document_id", "year"}
+    assert "document_id" not in row["search_doc"]
