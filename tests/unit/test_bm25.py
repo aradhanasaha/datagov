@@ -180,3 +180,29 @@ def test_relaxation_order_is_deterministic_on_ties() -> None:
 
 def test_relaxation_order_of_nothing_is_empty() -> None:
     assert relaxation_order({}) == []
+
+
+# --- absent terms ----------------------------------------------------------
+#
+# A term with df 0 is not "rare", it is ABSENT: no dataset contains it, so
+# ANDing it in guarantees zero results. Treating it as the rarest term kept
+# the one word that could never match and dropped the ones that could.
+
+
+def test_absent_terms_sort_last_so_they_are_dropped_first() -> None:
+    order = relaxation_order({"rainfall": 70, "zzzqqxnotaword": 0})
+    assert order == ["rainfall", "zzzqqxnotaword"]
+
+
+def test_an_absent_term_never_outranks_a_rare_present_one() -> None:
+    order = relaxation_order({"groundwater": 6, "typo": 0, "annual": 2_679})
+    assert order == ["groundwater", "annual", "typo"]
+
+
+def test_several_absent_terms_are_ordered_deterministically() -> None:
+    order = relaxation_order({"bbb": 0, "aaa": 0, "rainfall": 70})
+    assert order == ["rainfall", "aaa", "bbb"]
+
+
+def test_all_terms_absent_still_returns_them_all() -> None:
+    assert relaxation_order({"b": 0, "a": 0}) == ["a", "b"]

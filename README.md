@@ -80,9 +80,31 @@ rebuilds `term_df` and `corpus_stats` from the whole catalog.
 ## Checks
 
 ```bash
-.venv/Scripts/python.exe -m pytest        # unit tests, all HTTP mocked
+.venv/Scripts/python.exe -m pytest              # everything
+.venv/Scripts/python.exe -m pytest tests/unit   # no database needed
 .venv/Scripts/python.exe -m ruff check .
 .venv/Scripts/python.exe -m mypy app scripts
+```
+
+### The test database
+
+Integration tests never touch the real catalog. They run against a separate
+`datagov_test` database in the same Postgres container, which is created,
+migrated and seeded automatically on first use from
+`tests/fixtures/catalog.json` - 126 real data.gov.in records covering the
+topics the tests exercise. A fresh checkout can therefore run them without
+first spending twenty minutes syncing 162k rows.
+
+Writes additionally go through a `rollback_session` fixture, so even the test
+database is unchanged after a run.
+
+Why this matters: an earlier version wrote test confirmations into the real
+`confirmations` log and inflated a real `confirm_count`, which is ranking data.
+If a counter ever looks wrong, it can be rebuilt from the log:
+
+```sql
+UPDATE datasets d SET confirm_count =
+  (SELECT count(*) FROM confirmations c WHERE c.resource_id = d.resource_id);
 ```
 
 ## Notes on the data.gov.in API

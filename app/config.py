@@ -10,6 +10,10 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://datagov:datagov@localhost:5433/datagov"
 
+    # A SEPARATE database for tests, so integration runs never write to the
+    # real catalog. Same container, different database - no extra service.
+    test_database_url: str = "postgresql+asyncpg://datagov:datagov@localhost:5433/datagov_test"
+
     # data.gov.in. The /lists catalog endpoint does not require a key;
     # /resource/{resource_id} does.
     datagov_api_key: str | None = None

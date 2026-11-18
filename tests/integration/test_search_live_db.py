@@ -1,43 +1,26 @@
-"""Integration tests against a synced catalog.
+"""Search tests against the seeded test database.
 
-Skipped automatically when Postgres is unreachable or the catalog is empty, so
-`pytest` still runs with no database. Run the sync first for these to execute:
+The corpus is tests/fixtures/catalog.json - 126 real data.gov.in records, not
+invented ones, so the behaviour exercised here is the behaviour that happens on
+the full catalog. Setup and teardown live in conftest.py.
 
-    docker compose up -d
-    py -3.12 -m alembic upgrade head
-    py -3.12 -m scripts.sync_catalog
+Counts below are properties of that fixture, deliberately asserted loosely:
+tying a test to an exact number would make it fail whenever the fixture is
+regenerated, which teaches nothing.
 """
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.exc import InterfaceError, OperationalError
 
-from app.db.session import session_scope
 from app.search.service import search
 from app.search.types import SearchRequest
 
 pytestmark = pytest.mark.integration
 
-MIN_CATALOG = 1_000
+
+# --- exact matching --------------------------------------------------------
 
 
-@pytest.fixture
-async def catalog_size() -> int:
-    # Narrow on purpose: only a genuinely unreachable database is a skip.
-    # A broad `except Exception` here once relabelled a real bug (a stale
-    # engine bound to a closed event loop) as "no database available", which
-    # turned nine failing tests into nine green skips.
-    try:
-        async with session_scope() as session:
-            n = (await session.execute(text("SELECT count(*) FROM datasets"))).scalar_one()
-    except (OperationalError, InterfaceError, OSError) as exc:  # pragma: no cover
-        pytest.skip(f"no database available: {type(exc).__name__}: {exc}")
-    if n < MIN_CATALOG:
-        pytest.skip(f"catalog has only {n} rows; run the sync first")
-    return int(n)
-
-
-async def test_exact_match_returns_candidates(catalog_size: int) -> None:
+async def test_exact_match_returns_candidates() -> None:
     result = await search(SearchRequest(topic_terms=["annual", "rainfall"]))
     assert result.is_exact
     assert result.candidates
@@ -46,78 +29,138 @@ async def test_exact_match_returns_candidates(catalog_size: int) -> None:
         assert {"annual", "rainfall"} <= set(c.matched_terms)
 
 
-async def test_candidates_come_back_ordered_by_score(catalog_size: int) -> None:
-    result = await search(SearchRequest(topic_terms=["water", "quality"], limit=10))
+async def test_and_is_narrower_than_either_term_alone() -> None:
+    """The reason candidate generation uses AND: it is selective."""
+    both = await search(SearchRequest(topic_terms=["annual", "rainfall"]))
+    one = await search(SearchRequest(topic_terms=["rainfall"]))
+    assert 0 < both.total_matches < one.total_matches
+
+
+async def test_candidates_come_back_ordered_by_score() -> None:
+    result = await search(SearchRequest(topic_terms=["rainfall"], limit=10))
     scores = [c.score for c in result.candidates]
     assert scores == sorted(scores, reverse=True)
 
 
-async def test_limit_is_respected(catalog_size: int) -> None:
+async def test_limit_truncates_the_list_but_not_the_count() -> None:
     result = await search(SearchRequest(topic_terms=["rainfall"], limit=3))
     assert len(result.candidates) <= 3
-    # total_matches reports the full match count, not the truncated list
     assert result.total_matches >= len(result.candidates)
 
 
-async def test_schema_rides_along_for_building_filters(catalog_size: int) -> None:
-    """The caller needs real column names to turn 'West Bengal' into
-    filters[state_ut]=... , so fields must survive the trip."""
-    result = await search(SearchRequest(topic_terms=["rainfall"], limit=5))
-    assert any(c.fields for c in result.candidates)
+async def test_rarer_terms_score_higher_than_common_ones() -> None:
+    """BM25's whole purpose, visible end to end."""
+    rare = await search(SearchRequest(topic_terms=["groundwater"], limit=1))
+    common = await search(SearchRequest(topic_terms=["rainfall"], limit=1))
+    assert rare.candidates and common.candidates
+    assert rare.candidates[0].bm25 > common.candidates[0].bm25
+
+
+# --- what rides along with a candidate -------------------------------------
+
+
+async def test_schema_rides_along_for_building_filters() -> None:
+    """The caller needs real column ids to turn "Punjab" into
+    filters[state]=Punjab, so fields must survive the trip."""
+    result = await search(SearchRequest(topic_terms=["mandi", "price"], limit=5))
+    assert result.candidates
     populated = next(c for c in result.candidates if c.fields)
     assert all("name" in f or "id" in f for f in populated.fields)
 
 
-async def test_plumbing_columns_never_match_as_terms(catalog_size: int) -> None:
-    """document_id and resource_uuid are stripped from search_doc, so they must
-    not be findable as search terms even though they are stored in fields."""
-    result = await search(SearchRequest(topic_terms=["resource_uuid"]))
-    assert result.is_empty or result.total_matches < catalog_size // 100
+async def test_coverage_years_are_extracted_for_display() -> None:
+    result = await search(SearchRequest(topic_terms=["rainfall"], limit=10))
+    assert any(c.coverage is not None for c in result.candidates)
 
 
-async def test_unmatchable_term_relaxes_rather_than_failing(catalog_size: int) -> None:
-    """A real topic paired with a word in no dataset must still return the
-    datasets for the real topic, and say what it dropped."""
+async def test_score_equals_the_sum_of_its_parts() -> None:
+    result = await search(SearchRequest(topic_terms=["rainfall"], limit=5))
+    for c in result.candidates:
+        assert c.score == pytest.approx(c.bm25 + c.confirm_boost + c.state_boost)
+
+
+# --- the blocklist ---------------------------------------------------------
+
+
+async def test_plumbing_lexemes_are_gone_from_the_search_text() -> None:
+    """`uuid` only ever entered the corpus via the resource_uuid column, so
+    once that column is blocked the lexeme should not exist at all."""
+    result = await search(SearchRequest(topic_terms=["uuid"]))
+    assert result.is_empty
+
+
+async def test_plumbing_words_are_no_longer_near_universal() -> None:
+    """The blocklist's real job. Before it, `document` and `resource` sat in
+    ~98% of documents and destroyed index selectivity. They remain legitimate
+    English words that appear in some titles - the point is that they are now
+    rare rather than everywhere."""
+    corpus = (await search(SearchRequest(topic_terms=["the"]))).total_matches
+    for term in ("document", "resource"):
+        result = await search(SearchRequest(topic_terms=[term]))
+        assert result.total_matches < 30, f"{term} matched {result.total_matches} (corpus {corpus})"
+
+
+async def test_plumbing_columns_are_still_stored() -> None:
+    """Stripped from the search text only - step 3 needs the full schema.
+
+    Not every dataset carries the plumbing columns (the mandi daily-price feed
+    does not), so this checks the corpus rather than one hand-picked record.
+    """
+    result = await search(SearchRequest(topic_terms=["rainfall"], limit=20))
+    assert result.candidates
+    all_ids = {f.get("id") for c in result.candidates for f in c.fields}
+    assert "document_id" in all_ids
+
+
+# --- relaxation ------------------------------------------------------------
+
+
+async def test_unmatchable_term_relaxes_rather_than_failing() -> None:
     result = await search(SearchRequest(topic_terms=["rainfall", "zzzqqxnotaword"]))
-    if result.candidates:
-        assert not result.is_exact
-        assert "zzzqqxnotaword" in result.terms_dropped
-        assert "rainfall" in result.terms_used
+    assert result.candidates
+    assert not result.is_exact
+    assert "zzzqqxnotaword" in result.terms_dropped
+    assert "rainfall" in result.terms_used
+    assert result.relaxation_level == 1
 
 
-async def test_nothing_matchable_returns_empty_and_says_so(catalog_size: int) -> None:
-    """Relaxation cannot rescue words that appear in no dataset at all."""
+async def test_relaxation_keeps_the_rarer_term() -> None:
+    """Dropping the informative word would return everything about anything."""
+    result = await search(SearchRequest(topic_terms=["groundwater", "zzzqqxnotaword"]))
+    assert "groundwater" in result.terms_used
+
+
+async def test_nothing_matchable_returns_empty_and_says_so() -> None:
+    """Relaxation cannot rescue words that appear in no dataset."""
     result = await search(SearchRequest(topic_terms=["zzzqqxnotaword", "qqzzxalsonot"]))
     assert result.is_empty
     assert result.terms_dropped
 
 
-async def test_blank_input_returns_empty_without_touching_the_catalog() -> None:
+async def test_blank_input_returns_empty() -> None:
     result = await search(SearchRequest(topic_terms=["", "   "]))
     assert result.is_empty
 
 
-async def test_state_preference_boosts_but_does_not_filter(catalog_size: int) -> None:
-    """A national dataset must still be able to appear when a state is
-    preferred - the preference is a ranking signal, not a WHERE clause."""
-    plain = await search(SearchRequest(topic_terms=["rainfall"], limit=20))
+# --- the state preference --------------------------------------------------
+
+
+async def test_state_preference_boosts_without_filtering() -> None:
+    """A preference, not a WHERE clause: the match count must not change."""
+    plain = await search(SearchRequest(topic_terms=["literacy"], limit=20))
     preferred = await search(
-        SearchRequest(topic_terms=["rainfall"], prefer_state="West Bengal", limit=20)
+        SearchRequest(topic_terms=["literacy"], prefer_state="West Bengal", limit=20)
     )
     assert preferred.total_matches == plain.total_matches
     assert all(c.state_boost == 0.0 for c in plain.candidates)
 
 
-async def test_boosted_candidates_sort_above_their_unboosted_selves(catalog_size: int) -> None:
+async def test_state_boost_shows_up_in_the_score_breakdown() -> None:
     preferred = await search(
         SearchRequest(topic_terms=["literacy"], prefer_state="West Bengal", limit=20)
     )
     boosted = [c for c in preferred.candidates if c.state_boost > 0]
-    if boosted and len(boosted) < len(preferred.candidates):
-        first_unboosted = next(
-            i for i, c in enumerate(preferred.candidates) if c.state_boost == 0.0
-        )
-        last_boosted = max(i for i, c in enumerate(preferred.candidates) if c.state_boost > 0.0)
-        # A boosted item may still lose on BM25, but ties must favour it.
-        assert preferred.candidates[last_boosted].score <= preferred.candidates[0].score
-        assert first_unboosted >= 0
+    if boosted:
+        for c in boosted:
+            assert c.score == pytest.approx(c.bm25 + c.confirm_boost + c.state_boost)
+            assert c.state_boost > 0

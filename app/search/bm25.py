@@ -86,10 +86,19 @@ def state_boost(mentions_state: bool) -> float:
 
 
 def relaxation_order(document_frequencies: Mapping[str, int]) -> list[str]:
-    """Terms rarest first, so the most informative one survives longest.
+    """Terms most informative first. Relaxation drops from the END.
 
-    Relaxation drops from the END of this list. Dropping "rainfall" (df 70)
-    while keeping "annual" (df 2,679) would return thousands of datasets about
-    anything annual, which is the opposite of helpful.
+    Rare terms are informative, so they sort first: dropping "rainfall"
+    (df 70) while keeping "annual" (df 2,679) would return thousands of
+    datasets about anything annual, which is the opposite of helpful.
+
+    A term with df 0 is the exception. It is not rare, it is ABSENT - no
+    dataset contains it - so ANDing it in guarantees zero results no matter
+    what else matches. Such terms sort LAST and are therefore dropped FIRST.
+    Ordering them as "rarest" would keep the one word that cannot match while
+    discarding every word that can.
     """
-    return sorted(document_frequencies, key=lambda t: (document_frequencies[t], t))
+    return sorted(
+        document_frequencies,
+        key=lambda t: (document_frequencies[t] == 0, document_frequencies[t], t),
+    )
