@@ -7,7 +7,6 @@ import pytest
 
 from app.search.years import YearRange, extract_years
 
-
 # --- real title shapes from the catalog -----------------------------------
 
 

@@ -1,0 +1,141 @@
+"""Check filters and field selections against a dataset's real schema.
+
+Why this exists, measured against the live API:
+
+    GET /resource/{id}?filters[state]=Punjab      -> 200, total drops to 566
+    GET /resource/{id}?filters[nosuchcol]=x       -> 200, total 0
+
+An unknown column name is NOT an error. data.gov.in answers 200 with
+status "ok" and zero rows, which is indistinguishable from a genuine "no rows
+match your filter". A user would be told "no data for West Bengal" when the
+real problem is that the column is called `state_ut` rather than `state`.
+
+The catalog sync already stores every column's id, display name and type in
+`datasets.fields`, so the check costs one local lookup and turns a silent
+wrong answer into a loud, actionable one.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+_SCHEMA_SQL = text(
+    "SELECT resource_id, title, fields::text AS fields_json "
+    "FROM datasets WHERE resource_id = :resource_id"
+)
+
+
+class UnknownDatasetError(LookupError):
+    """The resource is not in the local catalog."""
+
+
+class InvalidColumnError(ValueError):
+    """A filter or field names a column the dataset does not have."""
+
+
+@dataclass(frozen=True)
+class DatasetSchema:
+    """A dataset's columns, as recorded by the catalog sync.
+
+    Rows come back keyed by column `id` (`state`, `modal_price`), while `name`
+    is the human-readable label ("State/ UT"). Filters and field selection both
+    use the id.
+    """
+
+    resource_id: str
+    title: str
+    column_types: dict[str, str]
+    display_names: dict[str, str]
+
+    @property
+    def column_ids(self) -> list[str]:
+        return sorted(self.column_types)
+
+    def describe(self, column_id: str) -> str:
+        label = self.display_names.get(column_id, column_id)
+        return f"{column_id} ({label})" if label != column_id else column_id
+
+    def _suggest(self, unknown: str) -> list[str]:
+        """Columns whose id or label contains the unknown name, case-folded.
+
+        Deliberately simple: a substring hint is enough to spot `state` vs
+        `state_ut` without pulling in fuzzy matching.
+        """
+        needle = unknown.casefold().replace(" ", "").replace("_", "")
+        hits = [
+            cid for cid in self.column_ids if needle and needle in cid.casefold().replace("_", "")
+        ]
+        if hits:
+            return hits
+        return [
+            cid
+            for cid, label in self.display_names.items()
+            if needle and needle in label.casefold().replace(" ", "").replace("/", "")
+        ]
+
+    def check(self, column_ids: list[str], what: str) -> None:
+        """Raise if any name is not a real column of this dataset."""
+        unknown = [c for c in column_ids if c not in self.column_types]
+        if not unknown:
+            return
+        parts = [f"unknown {what} for dataset {self.resource_id}: {', '.join(sorted(unknown))}"]
+        for name in sorted(unknown):
+            close = self._suggest(name)
+            if close:
+                parts.append(f"  did you mean: {', '.join(close)}?")
+        parts.append(f"  available columns: {', '.join(self.column_ids)}")
+        raise InvalidColumnError("\n".join(parts))
+
+
+def schema_from_fields(resource_id: str, title: str, fields: list[dict[str, Any]]) -> DatasetSchema:
+    """Build a schema from a stored `datasets.fields` array."""
+    column_types: dict[str, str] = {}
+    display_names: dict[str, str] = {}
+    for field in fields or []:
+        if not isinstance(field, dict):
+            continue
+        column_id = field.get("id") or field.get("name")
+        if not isinstance(column_id, str) or not column_id.strip():
+            continue
+        column_id = column_id.strip()
+        column_types[column_id] = str(field.get("type") or "unknown")
+        name = field.get("name")
+        display_names[column_id] = (
+            name.strip() if isinstance(name, str) and name.strip() else column_id
+        )
+    return DatasetSchema(
+        resource_id=resource_id,
+        title=title,
+        column_types=column_types,
+        display_names=display_names,
+    )
+
+
+async def load_schema(session: AsyncSession, resource_id: str) -> DatasetSchema:
+    """Read one dataset's schema from the local catalog."""
+    import json
+
+    row = (await session.execute(_SCHEMA_SQL, {"resource_id": resource_id})).one_or_none()
+    if row is None:
+        raise UnknownDatasetError(
+            f"{resource_id} is not in the local catalog - run the catalog sync, "
+            "or check the resource id"
+        )
+    raw = row.fields_json
+    fields = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    return schema_from_fields(row.resource_id, row.title, fields)
+
+
+def validate_request(
+    schema: DatasetSchema,
+    filters: Mapping[str, str] | None = None,
+    fields: list[str] | None = None,
+) -> None:
+    """Reject anything the dataset cannot answer, before any network call."""
+    if filters:
+        schema.check(list(filters), "filter column")
+    if fields:
+        schema.check(list(fields), "field")
