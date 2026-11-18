@@ -221,3 +221,25 @@ def test_grouping_by_two_columns() -> None:
     )
     assert len(r.table) == 3
     assert all("state" in row and "district" in row for row in r.table)
+
+
+def test_numeric_column_hint_omits_api_plumbing() -> None:
+    """document_id is declared `double` but is always null - valid to use,
+    useless to recommend."""
+    fields = [
+        {"id": "document_id", "name": "document_id", "type": "double"},
+        {"id": "state", "name": "State", "type": "keyword"},
+        {"id": "meters", "name": "Meters", "type": "double"},
+    ]
+    schema = schema_from_fields("x", "t", fields)
+    with pytest.raises(InvalidAggregationError) as exc:
+        validate_aggregation(schema, Aggregation(op="mean", column="state"))
+    message = str(exc.value)
+    assert "meters" in message
+    assert "document_id" not in message
+
+
+def test_aggregating_a_plumbing_column_is_still_allowed() -> None:
+    fields = [{"id": "document_id", "name": "document_id", "type": "double"}]
+    schema = schema_from_fields("x", "t", fields)
+    validate_aggregation(schema, Aggregation(op="sum", column="document_id"))

@@ -22,6 +22,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# The blocklist lives with search_doc because that is where it was first
+# needed. It is really a fact about data.gov.in's response shape, so it
+# would sit just as well in this package.
+from app.catalog.search_doc import is_blocked_field
+
 _SCHEMA_SQL = text(
     "SELECT resource_id, title, fields::text AS fields_json "
     "FROM datasets WHERE resource_id = :resource_id"
@@ -53,6 +58,21 @@ class DatasetSchema:
     @property
     def column_ids(self) -> list[str]:
         return sorted(self.column_types)
+
+    @property
+    def suggestable_columns(self) -> list[str]:
+        """Columns worth offering as guidance.
+
+        Excludes the plumbing data.gov.in bolts onto nearly every resource
+        (`document_id`, `resource_uuid`, serial-number columns). They remain
+        perfectly VALID to filter on - they are simply useless advice, and
+        listing `document_id` among a dataset's numeric columns is noise.
+
+        Blocked is not the same as invalid: these are hidden from suggestions,
+        never rejected. Falls back to every column if that would leave nothing.
+        """
+        offered = [c for c in self.column_ids if not is_blocked_field(c)]
+        return offered or self.column_ids
 
     def describe(self, column_id: str) -> str:
         label = self.display_names.get(column_id, column_id)
@@ -86,7 +106,7 @@ class DatasetSchema:
             close = self._suggest(name)
             if close:
                 parts.append(f"  did you mean: {', '.join(close)}?")
-        parts.append(f"  available columns: {', '.join(self.column_ids)}")
+        parts.append(f"  available columns: {', '.join(self.suggestable_columns)}")
         raise InvalidColumnError("\n".join(parts))
 
 

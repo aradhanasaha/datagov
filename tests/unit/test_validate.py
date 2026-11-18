@@ -121,3 +121,53 @@ def test_validation_is_case_sensitive() -> None:
 
 def test_describe_shows_both_id_and_label() -> None:
     assert _schema().describe("modal_price") == "modal_price (Modal Price)"
+
+
+# --- suggestion quality ----------------------------------------------------
+#
+# API plumbing is valid to filter on but useless to recommend. Listing
+# document_id among a dataset's numeric columns is noise.
+
+PLUMBING_FIELDS = [
+    {"id": "document_id", "name": "document_id", "type": "double"},
+    {"id": "resource_uuid", "name": "resource_uuid", "type": "keyword"},
+    {"id": "_sl_no_", "name": "Sl. No.", "type": "double"},
+    {"id": "state", "name": "State", "type": "keyword"},
+    {"id": "meters", "name": "Meters", "type": "double"},
+]
+
+
+def test_plumbing_is_hidden_from_suggestions() -> None:
+    schema = schema_from_fields("x", "t", PLUMBING_FIELDS)
+    assert schema.suggestable_columns == ["meters", "state"]
+
+
+def test_plumbing_is_still_a_valid_column() -> None:
+    """Hidden from advice, never rejected."""
+    schema = schema_from_fields("x", "t", PLUMBING_FIELDS)
+    validate_request(schema, filters={"document_id": "7"})
+    assert "document_id" in schema.column_ids
+
+
+def test_the_available_columns_message_omits_plumbing() -> None:
+    schema = schema_from_fields("x", "t", PLUMBING_FIELDS)
+    with pytest.raises(InvalidColumnError) as exc:
+        validate_request(schema, filters={"nosuchcol": "x"})
+    message = str(exc.value)
+    assert "meters" in message and "state" in message
+    assert "document_id" not in message
+    assert "resource_uuid" not in message
+
+
+def test_suggestions_fall_back_when_every_column_is_plumbing() -> None:
+    """An empty list would be worse guidance than a noisy one."""
+    schema = schema_from_fields("x", "t", PLUMBING_FIELDS[:3])
+    assert schema.suggestable_columns == schema.column_ids
+
+
+def test_a_near_miss_on_a_plumbing_column_is_still_suggested() -> None:
+    """If someone typos a plumbing column, naming it is helpful."""
+    schema = schema_from_fields("x", "t", PLUMBING_FIELDS)
+    with pytest.raises(InvalidColumnError) as exc:
+        validate_request(schema, filters={"documentid": "7"})
+    assert "document_id" in str(exc.value)

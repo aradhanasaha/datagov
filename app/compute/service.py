@@ -58,8 +58,13 @@ def validate_aggregation(schema: DatasetSchema, aggregation: Aggregation) -> Non
     if aggregation.op in NUMERIC_OPERATIONS and aggregation.column:
         declared = schema.column_types[aggregation.column].lower()
         if declared not in NUMERIC_TYPES:
+            # suggestable_columns drops API plumbing such as document_id,
+            # which is declared `double` but is always null - valid to use,
+            # useless to recommend.
             numeric_here = [
-                c for c in schema.column_ids if schema.column_types[c].lower() in NUMERIC_TYPES
+                c
+                for c in schema.suggestable_columns
+                if schema.column_types[c].lower() in NUMERIC_TYPES
             ]
             raise InvalidAggregationError(
                 f"cannot take the {aggregation.op} of {schema.describe(aggregation.column)}: "
