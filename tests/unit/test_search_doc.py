@@ -186,3 +186,43 @@ def test_blocked_fields_are_still_stored_in_the_fields_column() -> None:
     assert len(row["fields"]) == 2
     assert {f["id"] for f in row["fields"]} == {"document_id", "year"}
     assert "document_id" not in row["search_doc"]
+
+
+# --- shape inconsistency in the live catalog -------------------------------
+#
+# org_type is a plain string on ~1499 of every 1500 records and a one-element
+# list on the rest. Passing the raw value into a Text column aborted a full
+# sync after 186 pages (93,000 records).
+
+
+def test_org_type_may_arrive_as_a_list() -> None:
+    row = normalise_record(dict(SAMPLE, org_type=["Central"]))
+    assert row is not None
+    assert row["org_type"] == "Central"
+
+
+def test_source_may_arrive_as_a_list() -> None:
+    row = normalise_record(dict(SAMPLE, source=["data.gov.in"]))
+    assert row is not None
+    assert row["source"] == "data.gov.in"
+
+
+def test_single_value_columns_are_never_lists() -> None:
+    """Whatever shape the API sends, these columns must be str or None:
+    they are Text columns and asyncpg rejects a list outright."""
+    for variant in [
+        {"org_type": ["Central"], "source": ["data.gov.in"]},
+        {"org_type": [["State"]], "source": None},
+        {"org_type": "", "source": ""},
+        {"org_type": [], "source": []},
+    ]:
+        row = normalise_record(dict(SAMPLE, **variant))
+        assert row is not None
+        assert isinstance(row["org_type"], str | type(None)), variant
+        assert isinstance(row["source"], str | type(None)), variant
+
+
+def test_nested_org_type_list_is_flattened() -> None:
+    row = normalise_record(dict(SAMPLE, org_type=[["State"], "Ignored"]))
+    assert row is not None
+    assert row["org_type"] == "State"

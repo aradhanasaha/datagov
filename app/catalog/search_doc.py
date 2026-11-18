@@ -150,14 +150,22 @@ def normalise_record(record: dict[str, Any]) -> dict[str, Any] | None:
     search_doc = build_search_doc(record)
     descriptions = _flatten_strings(record.get("desc") or record.get("description"))
 
+    # Single-value columns must be flattened too, not passed through raw. The
+    # catalog is not consistent about shape: org_type is a plain string on
+    # ~1499 of every 1500 records and a one-element list on the rest (e.g.
+    # resource 897867e4-9f22-4599-9c6a-34ff46f80d1c has ["Central"]). Writing
+    # a list into a Text column fails the whole batch.
+    org_types = _flatten_strings(record.get("org_type"))
+    sources = _flatten_strings(record.get("source"))
+
     return {
         "resource_id": resource_id.strip(),
         "title": titles[0],
         "description": descriptions[0] if descriptions else None,
         "org": _flatten_strings(record.get("org")),
-        "org_type": (record.get("org_type") or None),
+        "org_type": org_types[0] if org_types else None,
         "sector": _flatten_strings(record.get("sector")),
-        "source": (record.get("source") or None),
+        "source": sources[0] if sources else None,
         "fields": [f for f in (record.get("field") or []) if isinstance(f, dict)],
         "created_at_src": _epoch_to_datetime(record.get("created") or record.get("created_date")),
         "updated_at_src": _epoch_to_datetime(record.get("updated") or record.get("updated_date")),

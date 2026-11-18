@@ -129,25 +129,33 @@ async def sync_catalog(
     async with build_http_client(settings) as http:
         client = OgdListsClient(http, settings)
 
-        async with session_scope() as session:
-            async for total, records in client.iter_pages(max_records=max_records):
-                report.total_available = total
-                report.pages += 1
-                report.records_seen += len(records)
+        async for total, records in client.iter_pages(max_records=max_records):
+            report.total_available = total
+            report.pages += 1
+            report.records_seen += len(records)
 
+            # One transaction PER PAGE, not one for the whole sync. A single
+            # transaction around 325 pages means a failure on the last page
+            # discards every row fetched before it; upserts are idempotent, so
+            # committing per page makes progress durable and a re-run cheap.
+            # The trade-off accepted here: a failed sync leaves a partially
+            # populated catalog rather than no catalog, which is the better
+            # outcome for a rebuildable cache.
+            async with session_scope() as session:
                 written, skipped = await _upsert_page(session, records)
-                report.rows_written += written
-                report.skipped += skipped
 
-                logger.info(
-                    "page %s: %s records, %s written, %s skipped (%s/%s seen)",
-                    report.pages,
-                    len(records),
-                    written,
-                    skipped,
-                    report.records_seen,
-                    total,
-                )
+            report.rows_written += written
+            report.skipped += skipped
+
+            logger.info(
+                "page %s: %s records, %s written, %s skipped (%s/%s seen)",
+                report.pages,
+                len(records),
+                written,
+                skipped,
+                report.records_seen,
+                total,
+            )
 
         # Derived statistics need the full catalog in place, so they run in
         # their own transaction after the pages are committed.
