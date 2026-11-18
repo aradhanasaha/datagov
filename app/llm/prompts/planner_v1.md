@@ -65,7 +65,11 @@ A single JSON object matching the given schema.
     by district" wants one number per district, so `group_by` is
     `["district"]`. Never list every text column: that returns the raw table
     rather than an aggregate.
-11. A clarifying question is addressed to a person who cannot see the
+11. A filter value must be something the QUESTION actually named. Never
+    invent one, and never write a phrase like "latest" or "year to date" as a
+    value. Filters match one exact value, case-insensitively; there is no
+    range syntax. If the user named no period, use no date filter at all.
+12. A clarifying question is addressed to a person who cannot see the
     candidate datasets and does not know they exist. Ask about their INTENT -
     which pollutant, which year, which measure. NEVER ask them to choose
     between datasets, and never mention dataset titles or resource ids in the

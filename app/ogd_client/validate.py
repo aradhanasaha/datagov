@@ -163,6 +163,54 @@ async def load_schema(session: AsyncSession, resource_id: str) -> DatasetSchema:
     return schema_from_fields(row.resource_id, row.title, fields)
 
 
+# Filter values are matched EXACTLY and case-insensitively by data.gov.in
+# (measured: commodity=Maize, maize and MAIZE all return 424 rows). There is
+# no range syntax, so a date filter can only ever name one specific date.
+#
+# An invalid VALUE on a valid column is the same trap as an unknown column:
+# HTTP 200, zero rows, no error. A planner once sent
+# filters[arrival_date]="year to date or latest" - a real column, a nonsense
+# value - and the empty result looked like "no data exists".
+_DATE_SHAPES = re.compile(r"^(?:\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{4})$")
+
+_NUMERIC_TYPES = frozenset({"double", "float", "long", "integer", "int"})
+_DATE_TYPES = frozenset({"date", "datetime", "timestamp"})
+
+
+def validate_filter_values(schema: DatasetSchema, filters: Mapping[str, str]) -> None:
+    """Reject values that cannot possibly match the column they target.
+
+    Only shape is checked, not membership: the catalog stores column types but
+    not the values themselves, so "state=Atlantis" cannot be caught here. What
+    CAN be caught is a prose phrase aimed at a date column, or a word aimed at
+    a numeric one, which are the mistakes a planner actually makes.
+    """
+    problems: list[str] = []
+    for column, value in filters.items():
+        declared = schema.column_types.get(column, "").lower()
+        text = str(value).strip()
+        if not text:
+            problems.append(f"  {schema.describe(column)}: value is empty")
+        elif declared in _NUMERIC_TYPES:
+            try:
+                float(text.replace(",", ""))
+            except ValueError:
+                problems.append(
+                    f"  {schema.describe(column)} holds numbers, but the filter value "
+                    f"is {value!r}"
+                )
+        elif declared in _DATE_TYPES and not _DATE_SHAPES.match(text):
+            problems.append(
+                f"  {schema.describe(column)} holds dates and matches ONE date exactly "
+                f"(there is no range syntax), but the filter value is {value!r}"
+            )
+    if problems:
+        raise InvalidColumnError(
+            f"filter values that cannot match, for dataset {schema.resource_id}:\n"
+            + "\n".join(problems)
+        )
+
+
 def validate_request(
     schema: DatasetSchema,
     filters: Mapping[str, str] | None = None,
@@ -171,5 +219,6 @@ def validate_request(
     """Reject anything the dataset cannot answer, before any network call."""
     if filters:
         schema.check(list(filters), "filter column")
+        validate_filter_values(schema, filters)
     if fields:
         schema.check(list(fields), "field")

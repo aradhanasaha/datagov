@@ -199,3 +199,65 @@ def test_schema_stores_decoded_labels() -> None:
     )
     assert schema.display_names["modal_price"] == "Modal Price"
     assert schema.describe("modal_price") == "modal_price (Modal Price)"
+
+
+# --- filter VALUE validation -----------------------------------------------
+#
+# An invalid value on a VALID column is the same trap as an unknown column:
+# HTTP 200, zero rows, no error. A planner sent
+# filters[arrival_date]="year to date or latest" and the empty result looked
+# like "no data exists".
+
+VALUE_FIELDS = [
+    {"id": "state", "name": "State", "type": "keyword"},
+    {"id": "modal_price", "name": "Modal Price", "type": "double"},
+    {"id": "arrival_date", "name": "Arrival Date", "type": "date"},
+]
+
+
+def _value_schema() -> DatasetSchema:
+    return schema_from_fields("res", "Mandi", VALUE_FIELDS)
+
+
+def test_a_prose_phrase_on_a_date_column_is_rejected() -> None:
+    with pytest.raises(InvalidColumnError) as exc:
+        validate_request(_value_schema(), filters={"arrival_date": "year to date or latest"})
+    assert "holds dates" in str(exc.value)
+    assert "no range syntax" in str(exc.value)
+
+
+def test_a_real_date_is_accepted() -> None:
+    for value in ["18/11/2026", "2026-11-18", "2026"]:
+        validate_request(_value_schema(), filters={"arrival_date": value})
+
+
+def test_a_word_on_a_numeric_column_is_rejected() -> None:
+    with pytest.raises(InvalidColumnError) as exc:
+        validate_request(_value_schema(), filters={"modal_price": "expensive"})
+    assert "holds numbers" in str(exc.value)
+
+
+def test_numbers_with_separators_are_accepted() -> None:
+    validate_request(_value_schema(), filters={"modal_price": "2,150"})
+
+
+def test_a_text_column_accepts_anything() -> None:
+    """Only shape is checked. The catalog stores types, not values, so
+    state=Atlantis cannot be caught here."""
+    validate_request(_value_schema(), filters={"state": "Atlantis"})
+
+
+def test_an_empty_value_is_rejected() -> None:
+    with pytest.raises(InvalidColumnError) as exc:
+        validate_request(_value_schema(), filters={"state": "   "})
+    assert "empty" in str(exc.value)
+
+
+def test_every_bad_value_is_reported() -> None:
+    with pytest.raises(InvalidColumnError) as exc:
+        validate_request(
+            _value_schema(),
+            filters={"modal_price": "cheap", "arrival_date": "whenever"},
+        )
+    message = str(exc.value)
+    assert "modal_price" in message and "arrival_date" in message
