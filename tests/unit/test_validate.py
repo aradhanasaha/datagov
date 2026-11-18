@@ -171,3 +171,31 @@ def test_a_near_miss_on_a_plumbing_column_is_still_suggested() -> None:
     with pytest.raises(InvalidColumnError) as exc:
         validate_request(schema, filters={"documentid": "7"})
     assert "document_id" in str(exc.value)
+
+
+# --- XML-escaped display labels --------------------------------------------
+
+
+def test_xml_escaped_labels_are_decoded() -> None:
+    """data.gov.in writes "Modal_x0020_Price" for "Modal Price". Undecoded, the
+    label looks like an identifier, and a planner returned it in place of the
+    real column id."""
+    from app.ogd_client.validate import decode_field_label
+
+    assert decode_field_label("Modal_x0020_Price") == "Modal Price"
+    assert decode_field_label("Min_x0020_Price") == "Min Price"
+
+
+def test_plain_labels_are_untouched() -> None:
+    from app.ogd_client.validate import decode_field_label
+
+    assert decode_field_label("State/ UT") == "State/ UT"
+    assert decode_field_label("district_name") == "district_name"
+
+
+def test_schema_stores_decoded_labels() -> None:
+    schema = schema_from_fields(
+        "x", "t", [{"id": "modal_price", "name": "Modal_x0020_Price", "type": "double"}]
+    )
+    assert schema.display_names["modal_price"] == "Modal Price"
+    assert schema.describe("modal_price") == "modal_price (Modal Price)"

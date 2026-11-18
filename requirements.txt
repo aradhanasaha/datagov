@@ -6,6 +6,7 @@ asyncpg==0.30.0
 alembic==1.14.0
 pydantic-settings==2.6.1
 pandas==2.2.3
+openai==3.55.0
 
 # Dev / test
 pytest==8.3.4

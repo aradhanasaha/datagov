@@ -15,6 +15,7 @@ The catalog sync already stores every column's id, display name and type in
 wrong answer into a loud, actionable one.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +32,19 @@ _SCHEMA_SQL = text(
     "SELECT resource_id, title, fields::text AS fields_json "
     "FROM datasets WHERE resource_id = :resource_id"
 )
+
+
+# data.gov.in stores some display labels XML-escaped: "Modal_x0020_Price"
+# is "Modal Price". Left as-is the label LOOKS like an identifier, and a
+# planner asked to write the column id returned `Modal_x0020_Price` instead of
+# `modal_price`. Decoding removes the ambiguity at the source rather than
+# asking a model to be careful.
+_XML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def decode_field_label(label: str) -> str:
+    """Turn 'Modal_x0020_Price' into 'Modal Price'."""
+    return _XML_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), label).strip()
 
 
 class UnknownDatasetError(LookupError):
@@ -124,7 +138,7 @@ def schema_from_fields(resource_id: str, title: str, fields: list[dict[str, Any]
         column_types[column_id] = str(field.get("type") or "unknown")
         name = field.get("name")
         display_names[column_id] = (
-            name.strip() if isinstance(name, str) and name.strip() else column_id
+            decode_field_label(name) if isinstance(name, str) and name.strip() else column_id
         )
     return DatasetSchema(
         resource_id=resource_id,

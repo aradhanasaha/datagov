@@ -21,6 +21,31 @@ class Settings(BaseSettings):
     ogd_lists_page_size: int = 500
     ogd_timeout_seconds: float = 30.0
 
+    # --- OpenAI -----------------------------------------------------------
+    openai_api_key: str | None = None
+
+    # NEVER hard-code the chat model: the PRD picks it by running the eval set.
+    # Default is the smallest family available. Measured on a trivial prompt:
+    #   gpt-5-nano  default reasoning -> 215 output tokens (192 of them hidden)
+    #   gpt-5-nano  reasoning=minimal ->  23 output tokens
+    #   gpt-4o-mini                   ->  11 output tokens
+    # Reasoning tokens are billed and invisible, so effort defaults to minimal.
+    openai_chat_model: str = "gpt-5-nano"
+    openai_reasoning_effort: str = "minimal"
+    openai_timeout_seconds: float = 60.0
+
+    # The PRD's cap. Estimated from characters, not tokenised, so it is
+    # deliberately conservative: a prompt near the limit is refused rather
+    # than silently costing more than expected.
+    llm_max_input_tokens: int = 6_000
+
+    # How much of the catalog goes into a planner prompt.
+    planner_max_candidates: int = 5
+    planner_max_columns: int = 25
+
+    # Both default OFF: each doubles the spend per turn.
+    planner_retry_on_invalid: bool = False
+
 
 @lru_cache
 def get_settings() -> Settings:
