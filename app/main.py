@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.errors import BAD_REQUEST, INTERNAL, ApiError, error_body
-from app.api.routes import chat, datasets, health, sessions
+from app.api.routes import chat, datasets, feedback, health, sessions
 from app.config import get_settings
 from app.db.session import dispose_engine
 from app.observability.logging import configure_logging, new_request_id, request_id_var
@@ -130,3 +130,4 @@ app.include_router(health.router)
 app.include_router(chat.router)
 app.include_router(sessions.router)
 app.include_router(datasets.router)
+app.include_router(feedback.router)

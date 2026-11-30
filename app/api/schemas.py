@@ -146,3 +146,21 @@ def to_chat_response(turn: TurnResult) -> ChatResponse:
         answer_verified=turn.answer_verified,
         latency_ms=turn.latency_ms,
     )
+
+
+class FeedbackRequest(BaseModel):
+    message_id: int
+    # A thumbs up or down, nothing in between. The PRD's shape.
+    rating: Literal[-1, 1]
+    comment: str | None = Field(default=None, max_length=2_000)
+    tester: str | None = Field(default=None, max_length=100)
+
+
+class FeedbackResponse(BaseModel):
+    message_id: int
+    rating: int
+    resource_id: str | None = None
+    # True when a thumbs up was turned into a confirmation that the search
+    # ranking reads. A thumbs down records the opinion but changes no ranking.
+    confirmation_recorded: bool = False
+    confirm_count: int | None = None
