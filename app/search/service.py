@@ -17,7 +17,6 @@ first, and the result records what was dropped so the caller can tell the user.
 
 import json
 import logging
-import math
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -37,13 +36,22 @@ logger = logging.getLogger(__name__)
 # thousands, and scoring those in Python would be wasted work.
 CANDIDATE_CAP = 500
 
-# The learner's coverage floor: the gate starts at ~80% of query terms and
-# relaxes to ~50%, never below. Relaxing all the way to one term is what let
-# a rare English verb win - "...air quality LIKE in Delhi" kept `like` and
-# retrieved road-accident data, because `like` happened to be rarer than
-# `air`, `quality` or `delhi`. Below the floor, what survives is noise, and an
-# honest "no dataset fits" beats a confident wrong one.
-MIN_TERM_COVERAGE = 0.5
+# The coverage floor, as an ABSOLUTE count rather than a fraction.
+#
+# Relaxing all the way to ONE term let a rare English verb win: "...air
+# quality LIKE in Delhi" kept `like` and retrieved road-accident data, because
+# `like` was rarer than air, quality or delhi. So a floor is needed.
+#
+# It was first written as 50% of terms, and the eval showed why that is wrong:
+# `search_terms` leaves 5.8 terms per question on average, so a 7-term
+# question demanded 4 matches when only 3 were topical, and 55% of set A was
+# refused before any LLM call. A proportional floor gets STRICTER as questions
+# get longer, which is backwards - longer questions carry more filler, not
+# less.
+#
+# Two matched terms is the invariant that matters: one word can be noise,
+# two words that co-occur in the same dataset rarely are.
+MIN_TERMS_MATCHED = 2
 
 _LEXEMES_SQL = text(
     "WITH lex AS ("
@@ -183,7 +191,9 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
     state_tsquery = _state_tsquery(request.prefer_state)
 
     total_terms = len(ordered)
-    floor = max(1, math.ceil(total_terms * MIN_TERM_COVERAGE))
+    # A one-term question cannot match two, so the floor never exceeds
+    # what was asked for.
+    floor = min(MIN_TERMS_MATCHED, total_terms)
 
     async def attempt(level: int, below_floor: bool) -> SearchResult | None:
         active = ordered[: total_terms - level]
