@@ -1,0 +1,145 @@
+# Eval set A - regression net.
+#
+# HOW THESE WERE WRITTEN, AND WHAT THAT COSTS
+#
+# Each question was written FROM a dataset that already exists in the catalog,
+# so the ground truth is correct by construction. That also makes the set
+# optimistic: a question written from a dataset tends to echo its vocabulary,
+# and this system is known to do well exactly when the user's words match the
+# metadata ("mandi price") and badly when they do not ("modal price of onion").
+#
+# So set A measures REGRESSION, not capability. A high score here means
+# nothing broke. It does not mean the system answers real questions.
+#
+# Set B - questions written without looking at the catalog - is the number
+# that matters, and it is deliberately not in this file.
+#
+# resource_id values were read from the live catalog on 2026-11-30.
+# expect_column is the numeric column a correct plan should aggregate.
+
+set: A
+kind: dataset-derived
+note: regression net; optimistic by construction
+
+questions:
+  - id: A1
+    question: What is the average modal price across mandis in Maharashtra?
+    expect_resource_id: 9ef84268-d588-465a-a308-a864a43d0070
+    expect_column: modal_price
+    expect_filters: {state: Maharashtra}
+    expect_op: mean
+
+  - id: A2
+    question: What was the total annual rainfall by subdivision in 1950?
+    expect_resource_id: 8e0bd482-4aba-4d99-9cb9-ff124f6f1c2f
+    expect_column: annual
+    expect_filters: {year: "1950"}
+    expect_op: sum
+
+  - id: A3
+    question: How many doctors were in position at primary health centres in 2018, by state?
+    expect_resource_id: 92c06827-fbca-4605-949b-7630d046759d
+    expect_column: _2018___doctors_at_phcs___in_position___p_
+    expect_op: sum
+
+  - id: A4
+    question: What was the gross GST collection for each state in 2023-24?
+    expect_resource_id: 5d0b81aa-d513-4dfd-9f57-84571829c049
+    expect_column: _2023_24
+    expect_op: sum
+
+  - id: A5
+    question: How many passports were issued per state in 2022?
+    expect_resource_id: 9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58a
+    expect_column: _2022
+    expect_op: sum
+
+  - id: A6
+    question: What is the total number of fatal accidents in coal mines by state?
+    expect_resource_id: eeb472ba-a82d-45de-a340-e61f931da632
+    expect_column: number_of_fatal_accident
+    expect_op: sum
+
+  - id: A7
+    question: How many economic offences were recorded by state in 2023?
+    expect_resource_id: edf66572-be04-44a0-8dc8-7ba0b74d68cd
+    expect_column: _2023
+    expect_op: sum
+
+  - id: A8
+    question: How many crimes against Scheduled Castes were recorded by state in 2019?
+    expect_resource_id: ac84a1bf-7824-45da-9420-540a68f48275
+    expect_column: _2019
+    expect_op: sum
+
+  - id: A9
+    question: How many pharmacists are in position at tribal area PHCs and CHCs?
+    expect_resource_id: a890cc42-e466-4f70-95c7-73759209021f
+    expect_column: in_position___p_
+    expect_op: sum
+
+  - id: A10
+    question: How many community health centres were functioning in government buildings in 2016?
+    expect_resource_id: 325ede10-82fa-4b37-9a74-2016fddd5b0c
+    expect_column: chcs_functioning_in_govt_building___2016
+    expect_op: sum
+
+  - id: A11
+    question: What were the total Smart Cities funds released by state?
+    expect_resource_id: 88d70cb0-41de-452b-ab8a-c467923c97f5
+    expect_column: total_funds_released__goi_state__
+    expect_op: sum
+
+  - id: A12
+    question: How much NPCA funding was allocated in 2019-2020 by state?
+    expect_resource_id: e4519484-4540-47e7-9b91-4748662e38ab
+    expect_column: funds_allocated_in_financial_year___2019_2020
+    expect_op: sum
+
+  - id: A13
+    question: How many prisoners were murdered by stabbing in jails in 2017?
+    expect_resource_id: b450a636-757b-4dca-8808-093a097faf2e
+    expect_column: stabbing
+    expect_op: sum
+
+  - id: A14
+    question: How many illiterate juveniles were apprehended by state in 2023?
+    expect_resource_id: c906da5a-4eeb-4dac-be94-fa569db01b01
+    expect_column: education___illiterate_____col__3_
+    expect_op: sum
+
+  - id: A15
+    question: What was the total male university enrolment by state in 2011-12?
+    expect_resource_id: 7c7acf14-5e30-41b8-88e0-3abfcd7e43e1
+    expect_column: caste_category___total___male
+    expect_op: sum
+
+  - id: A16
+    question: What is the average electricity price per unit across states in 2013?
+    expect_resource_id: 6553bfff-4dcb-40f8-9671-0357f6f571a4
+    expect_column: power_price_per_unit__rs_kwh_
+    expect_op: mean
+
+  - id: A17
+    question: What was the total actual power generation by region in April 2015?
+    expect_resource_id: 6353b8d2-5ef6-4f1d-a3bb-3b175962cbae
+    expect_column: actual_generation
+    expect_op: sum
+
+  - id: A18
+    question: What was the average SO2 level in Chhattisgarh ambient air in 2013?
+    expect_resource_id: 726e7156-fd6b-4264-945b-0608ae0c0683
+    expect_column: so2
+    expect_op: mean
+
+  - id: A19
+    question: What was the average RSPM PM10 level in Odisha ambient air in 2007?
+    expect_resource_id: 259dce5c-6ba0-4c62-8548-60bf75fab66d
+    expect_column: rspm_pm10
+    expect_op: mean
+
+  - id: A20
+    question: What was the maximum NO2 level recorded in Chhattisgarh in 2013?
+    expect_resource_id: 726e7156-fd6b-4264-945b-0608ae0c0683
+    expect_column: no2
+    expect_op: max
