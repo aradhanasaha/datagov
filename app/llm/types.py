@@ -57,6 +57,22 @@ class Clarification:
 
 
 @dataclass(frozen=True)
+class PreviousTurn:
+    """What the last answered turn used, carried into the next one.
+
+    This is what makes a follow-up work. "How does that compare with Odisha?"
+    has no topic words of its own; the only way to know it means rainfall is
+    to carry the previous turn's dataset and plan forward.
+    """
+
+    resource_id: str
+    title: str
+    question: str
+    filters: dict[str, str] = field(default_factory=dict)
+    aggregation: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
 class Plan:
     """A validated plan. Reaching this type means every column named in it
     exists on the chosen dataset and every operation is one the data supports.

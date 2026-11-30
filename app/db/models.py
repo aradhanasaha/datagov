@@ -1,11 +1,13 @@
 """SQLAlchemy models for the dataset catalog and its BM25 statistics."""
 
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Computed,
     DateTime,
@@ -16,7 +18,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Postgres text-search configuration for search_vec. It is baked into a
@@ -132,3 +134,73 @@ class Confirmation(Base):
         Index("confirmations_phrase_key_idx", "phrase_key"),
         Index("confirmations_resource_id_idx", "resource_id"),
     )
+
+
+class Session(Base):
+    """One conversation."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Message(Base):
+    """One turn of a conversation, with the plan that produced it.
+
+    `resource_id` deliberately has NO foreign key to `datasets`. History is a
+    permanent record; the catalog is a rebuildable cache that gets re-synced
+    and can lose rows. A cascade would silently delete conversation history
+    because a dataset was withdrawn upstream.
+    """
+
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    resource_id: Mapped[str | None] = mapped_column(Text)
+    prompt_version: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (Index("messages_session_created_idx", "session_id", "created_at"),)
+
+
+class QueryLog(Base):
+    """Per-turn metrics: latency, tokens and failures.
+
+    Failed turns are logged too. A log that only records successes cannot tell
+    you a failure rate.
+    """
+
+    __tablename__ = "query_logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    message_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("messages.id", ondelete="CASCADE")
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    rows_fetched: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # No Redis yet; the column exists so the shape does not change when it lands.
+    cache_hit: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (Index("query_logs_created_idx", "created_at"),)
