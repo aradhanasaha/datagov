@@ -13,3 +13,4 @@ venv/
 
 # VibeWise learning notes (local only)
 .vibe-wise/
+evals/results/

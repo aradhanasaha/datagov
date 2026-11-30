@@ -9,6 +9,7 @@ alembic==1.14.0
 pydantic-settings==2.6.1
 pandas==2.2.3
 redis==5.2.1
+PyYAML==6.0.2
 openai==3.55.0
 
 # Dev / test
