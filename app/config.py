@@ -55,6 +55,16 @@ class Settings(BaseSettings):
     # Both default OFF: each doubles the spend per turn.
     planner_retry_on_invalid: bool = False
 
+    # --- Redis ------------------------------------------------------------
+    # Cache only. The PRD is explicit that the app keeps working without it,
+    # so every call degrades to a warning rather than an error.
+    redis_url: str = "redis://localhost:6380/0"
+    cache_ttl_seconds: int = 86_400
+    # Responses larger than this are fetched but not cached: one enormous
+    # dataset should not evict everything else under allkeys-lru.
+    cache_max_bytes: int = 2_000_000
+    cache_enabled: bool = True
+
     # --- API --------------------------------------------------------------
     # The PRD's numbers.
     max_question_chars: int = 1_000

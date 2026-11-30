@@ -180,8 +180,8 @@ async def log_turn(
     await session.execute(
         text(
             "INSERT INTO query_logs (message_id, session_id, latency_ms, prompt_tokens, "
-            "completion_tokens, reasoning_tokens, rows_fetched, error) "
-            "VALUES (:mid, :sid, :latency, :pt, :ct, :rt, :rows, :error)"
+            "completion_tokens, reasoning_tokens, rows_fetched, cache_hit, error) "
+            "VALUES (:mid, :sid, :latency, :pt, :ct, :rt, :rows, :cache, :error)"
         ),
         {
             "mid": message_id,
@@ -191,6 +191,7 @@ async def log_turn(
             "ct": result.usage.output_tokens,
             "rt": result.usage.reasoning_tokens,
             "rows": result.rows_fetched,
+            "cache": result.cache_hit,
             "error": result.error,
         },
     )

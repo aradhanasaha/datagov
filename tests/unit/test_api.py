@@ -7,7 +7,7 @@ import httpx
 import pytest
 from httpx import ASGITransport
 
-from app.api.ratelimit import RateLimiter
+from app.api.ratelimit import RateLimiter, RedisRateLimiter
 from app.api.routes import chat as chat_route
 from app.api.schemas import to_data_table
 from app.llm.faithfulness import Figure
@@ -38,8 +38,19 @@ def _turn(**overrides: Any) -> TurnResult:
 
 
 @pytest.fixture(autouse=True)
-def reset_limiter() -> None:
-    chat_route._limiter = RateLimiter(per_minute=20)
+def reset_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fresh limiter per test, with Redis forced unavailable.
+
+    Unit tests must not depend on a running Redis, and forcing the fallback
+    also exercises the degradation path the PRD requires: a dead cache costs
+    accuracy across workers, never the limit itself.
+    """
+
+    async def no_redis(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.cache.redis_cache.incr_window", no_redis)
+    chat_route._limiter = RedisRateLimiter(per_minute=20)
 
 
 @pytest.fixture
@@ -206,7 +217,7 @@ async def test_the_rate_limit_rejects_with_429(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_orchestrator(monkeypatch, _turn())
-    chat_route._limiter = RateLimiter(per_minute=2)
+    chat_route._limiter = RedisRateLimiter(per_minute=2)
     assert (await client.post("/v1/chat", json={"message": "q"})).status_code == 200
     assert (await client.post("/v1/chat", json={"message": "q"})).status_code == 200
     third = await client.post("/v1/chat", json={"message": "q"})

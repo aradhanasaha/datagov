@@ -16,5 +16,20 @@ services:
       timeout: 3s
       retries: 12
 
+  redis:
+    image: redis:7-alpine
+    container_name: datagov-redis
+    # Cache only: everything in here is rebuildable from Postgres or
+    # data.gov.in, so no persistence is configured and losing it costs
+    # nothing but a cold start.
+    command: redis-server --save "" --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   pgdata:

@@ -371,6 +371,7 @@ async def answer_question(
             plan=plan,
             answer_verified=True,
             rows_fetched=fetched.rows_fetched,
+            cache_hit=fetched.cache_hit,
             latency_ms=elapsed(),
             usage=plan.usage,
         )
@@ -417,6 +418,7 @@ async def answer_question(
         plan=plan,
         answer_verified=answer.is_verified,
         rows_fetched=fetched.rows_fetched,
+        cache_hit=fetched.cache_hit,
         latency_ms=elapsed(),
         usage=_total_usage(plan.usage, answer.usage),
     )

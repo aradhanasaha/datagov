@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 from sqlalchemy import text
 
+from app.cache.redis_cache import ping as redis_ping
 from app.db.session import session_scope
 
 router = APIRouter(tags=["health"])
@@ -39,6 +40,10 @@ async def readyz(response: Response) -> dict[str, Any]:
     except Exception as exc:
         ready = False
         checks["postgres"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    # Redis is reported but NEVER gates readiness: the PRD requires the app
+    # to keep working without it, so a dead cache is degraded, not down.
+    checks["redis"] = {"ok": await redis_ping(), "required": False}
 
     if not ready:
         response.status_code = 503

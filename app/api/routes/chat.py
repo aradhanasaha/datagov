@@ -10,7 +10,7 @@ import logging
 from fastapi import APIRouter, Request
 
 from app.api.errors import RATE_LIMITED, UNKNOWN_SESSION, ApiError
-from app.api.ratelimit import RateLimiter
+from app.api.ratelimit import RedisRateLimiter
 from app.api.schemas import ChatRequest, ChatResponse, to_chat_response
 from app.config import get_settings
 from app.orchestrator.history import UnknownSessionError
@@ -21,13 +21,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 # One limiter for the process. See app/api/ratelimit.py for what that costs.
-_limiter: RateLimiter | None = None
+_limiter: RedisRateLimiter | None = None
 
 
-def get_limiter() -> RateLimiter:
+def get_limiter() -> RedisRateLimiter:
     global _limiter
     if _limiter is None:
-        _limiter = RateLimiter(get_settings().rate_limit_per_minute)
+        _limiter = RedisRateLimiter(get_settings().rate_limit_per_minute)
     return _limiter
 
 
@@ -46,7 +46,7 @@ def client_key(request: Request) -> str:
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
-    allowed, retry_after = get_limiter().check(client_key(request))
+    allowed, retry_after = await get_limiter().check_async(client_key(request))
     if not allowed:
         raise ApiError(
             429,

@@ -46,3 +46,36 @@ class RateLimiter:
 
     def reset(self) -> None:
         self._hits.clear()
+
+
+class RedisRateLimiter:
+    """The PRD's limiter: `rl:{client}:{minute}`, a fixed window in Redis.
+
+    Falls back to the in-process limiter whenever Redis cannot answer, so a
+    dead cache costs accuracy across workers rather than the limit itself.
+    Fixed-window rather than sliding: it is one INCR plus one EXPIRE, and the
+    worst case is a client getting up to 2x the allowance across a boundary -
+    acceptable for protecting a budget, and far cheaper than a sorted set.
+    """
+
+    def __init__(self, per_minute: int, window_seconds: int = 60) -> None:
+        self.per_minute = per_minute
+        self.window = window_seconds
+        self._fallback = RateLimiter(per_minute, float(window_seconds))
+
+    async def check_async(self, client: str) -> tuple[bool, int]:
+        from app.cache.redis_cache import incr_window
+
+        minute = int(time.time() // self.window)
+        count = await incr_window(f"rl:{client}:{minute}", self.window, None)
+        if count is None:
+            # Redis is unreachable. Degrade to the in-process window rather
+            # than removing the limit entirely.
+            return self._fallback.check(client)
+        if count > self.per_minute:
+            elapsed = int(time.time()) % self.window
+            return False, max(1, self.window - elapsed)
+        return True, 0
+
+    def reset(self) -> None:
+        self._fallback.reset()

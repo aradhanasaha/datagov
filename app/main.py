@@ -21,6 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.errors import BAD_REQUEST, INTERNAL, ApiError, error_body
 from app.api.routes import chat, datasets, feedback, health, sessions
+from app.cache.redis_cache import close as close_redis
 from app.config import get_settings
 from app.db.session import dispose_engine
 from app.observability.logging import configure_logging, new_request_id, request_id_var
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     # The engine's pool belongs to this loop; dispose it so shutdown is clean.
     await dispose_engine()
+    await close_redis()
 
 
 app = FastAPI(

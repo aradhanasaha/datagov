@@ -26,6 +26,7 @@ from tenacity import (
     wait_exponential,
 )
 
+from app.cache.redis_cache import cache_get, cache_key, cache_set
 from app.catalog.ogd_lists import build_http_client
 from app.config import Settings, get_settings
 from app.db.session import session_scope
@@ -60,6 +61,8 @@ class FetchResult:
     total_available: int = 0
     pages: int = 0
     truncated: bool = False
+    # True when the rows came from Redis rather than data.gov.in.
+    cache_hit: bool = False
 
     @property
     def rows_fetched(self) -> int:
@@ -154,6 +157,26 @@ async def fetch_rows(
             schema = await load_schema(session, resource_id)
     validate_request(schema, filters, fields)
 
+    # Read-through cache, keyed on the LOGICAL query rather than each page,
+    # so one key serves a whole fetch instead of ten.
+    key = cache_key(
+        resource_id,
+        {"filters": filters or {}, "fields": fields or [], "max_rows": max_rows},
+    )
+    cached = await cache_get(key, settings)
+    if cached is not None:
+        logger.info("cache hit for %s", resource_id)
+        return FetchResult(
+            resource_id=resource_id,
+            title=schema.title if schema else resource_id,
+            columns=list(cached.get("columns") or []),
+            rows=list(cached.get("rows") or []),
+            total_available=int(cached.get("total_available") or 0),
+            pages=int(cached.get("pages") or 0),
+            truncated=bool(cached.get("truncated")),
+            cache_hit=True,
+        )
+
     rows: list[dict[str, Any]] = []
     total = 0
     pages = 0
@@ -177,11 +200,15 @@ async def fetch_rows(
     if rows:
         seen: dict[str, None] = {}
         for row in rows:
-            for key in row:
-                seen.setdefault(key, None)
+            # NOT `key`: that name holds the cache key computed above, and
+            # shadowing it here silently wrote every cached response under
+            # the last column name instead. The cache looked dead because
+            # every read missed, and nothing errored.
+            for column in row:
+                seen.setdefault(column, None)
         columns = list(seen)
 
-    return FetchResult(
+    result = FetchResult(
         resource_id=resource_id,
         title=schema.title if schema else resource_id,
         columns=columns,
@@ -190,3 +217,19 @@ async def fetch_rows(
         pages=pages,
         truncated=len(rows) < total,
     )
+    # Only cache a complete, non-empty fetch. An empty result may be a
+    # transient upstream problem, and caching it for 24 hours would make a
+    # blip look permanent.
+    if rows:
+        await cache_set(
+            key,
+            {
+                "columns": result.columns,
+                "rows": result.rows,
+                "total_available": result.total_available,
+                "pages": result.pages,
+                "truncated": result.truncated,
+            },
+            settings,
+        )
+    return result

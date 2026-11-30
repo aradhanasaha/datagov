@@ -42,6 +42,7 @@ class TurnResult:
     plan: Plan | None = None
     answer_verified: bool = False
     rows_fetched: int = 0
+    cache_hit: bool = False
     latency_ms: int = 0
     usage: TokenUsage = field(default_factory=TokenUsage)
     error: str | None = None

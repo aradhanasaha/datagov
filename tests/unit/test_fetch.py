@@ -31,6 +31,10 @@ def _settings(**overrides: object) -> Settings:
         "database_url": "postgresql+asyncpg://x/y",
         "datagov_api_key": "test-key",
         "ogd_timeout_seconds": 5.0,
+        # Unit tests are hermetic. With the cache on they reach a real Redis,
+        # and the first test's response is served to every later one instead
+        # of its own respx mock - seven tests failed exactly that way.
+        "cache_enabled": False,
     }
     base.update(overrides)
     return Settings(**base)  # type: ignore[arg-type]
