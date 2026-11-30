@@ -85,6 +85,7 @@ async def structured_call(
     user_input: str,
     schema: dict[str, Any],
     schema_name: str,
+    reasoning_effort: str,
     settings: Settings | None = None,
 ) -> LlmResponse:
     """One structured-output call, with the input capped beforehand."""
@@ -122,7 +123,7 @@ async def structured_call(
         ),
         # cast: effort is a Literal in the SDK, and this is a plain str
         # setting so the model and effort stay configurable from .env.
-        reasoning=cast(Any, {"effort": settings.openai_reasoning_effort}),
+        reasoning=cast(Any, {"effort": reasoning_effort}),
         timeout=settings.openai_timeout_seconds,
     )
 

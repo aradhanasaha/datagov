@@ -184,3 +184,37 @@ def test_usage_from_both_calls_is_summed() -> None:
 
 def test_summing_nothing_is_zero() -> None:
     assert _total_usage().total_tokens == 0
+
+
+# --- operation words are not topic words -----------------------------------
+#
+# Relaxation keeps the RAREST term because rare usually means informative. But
+# "compare" appears in 1 of 162,243 datasets, so a question ending
+# "...compare with Karnataka?" had `compare` treated as its most valuable word
+# and retrieved an unrelated health-indicators dataset containing it.
+
+
+def test_question_words_are_stripped() -> None:
+    assert search_terms("How does that compare with Karnataka?") == ["Karnataka"]
+
+
+def test_calculation_words_are_stripped() -> None:
+    """They belong to the planner's aggregation, not to retrieval."""
+    terms = search_terms("What is the average modal price of onion in Maharashtra?")
+    assert "average" not in terms
+    assert "modal" in terms and "price" in terms
+
+
+def test_comparison_words_are_stripped() -> None:
+    for word in ("versus", "difference", "highest", "trend"):
+        assert word not in search_terms(f"the {word} of rainfall")
+
+
+def test_real_topic_words_survive() -> None:
+    terms = search_terms("How much rainfall in West Bengal?")
+    assert "rainfall" in terms
+
+
+def test_a_question_of_pure_operation_words_still_returns_something() -> None:
+    """Returning nothing would make search match nothing at all."""
+    assert search_terms("what is the average?") != []

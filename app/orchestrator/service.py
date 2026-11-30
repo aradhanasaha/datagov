@@ -49,15 +49,104 @@ MAX_TABLE_ROWS = 50
 MAX_FETCH_ROWS = 5_000
 
 
-def search_terms(question: str) -> list[str]:
-    """Strip filler from a raw question to get topic terms.
+# Words that describe HOW to answer, not WHAT to look for. They belong to the
+# planner's aggregation, exactly as filter values belong to its filters.
+#
+# Stripping them matters more than it looks. Relaxation keeps the rarest term
+# because rare usually means informative - but "compare" appears in ONE of
+# 162,243 datasets, so a question ending "...compare with Karnataka?" had
+# `compare` treated as its most valuable word and retrieved an unrelated
+# health-indicators dataset that happened to contain it.
+_OPERATION_WORDS = frozenset(
+    {
+        # asking
+        "how",
+        "what",
+        "which",
+        "when",
+        "where",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "does",
+        "do",
+        "did",
+        "was",
+        "were",
+        "be",
+        "been",
+        "can",
+        "could",
+        "should",
+        "would",
+        "will",
+        "tell",
+        "list",
+        # calculating
+        "average",
+        "avg",
+        "mean",
+        "median",
+        "total",
+        "sum",
+        "count",
+        "number",
+        "many",
+        "much",
+        "compare",
+        "compared",
+        "comparison",
+        "versus",
+        "vs",
+        "difference",
+        "between",
+        "highest",
+        "lowest",
+        "maximum",
+        "minimum",
+        "max",
+        "min",
+        "top",
+        "bottom",
+        "rank",
+        "ranked",
+        "trend",
+        "change",
+        "growth",
+        "rate",
+        "per",
+        # pointing
+        "that",
+        "this",
+        "these",
+        "those",
+        "it",
+        "its",
+        "there",
+        "here",
+        "now",
+        "then",
+        "also",
+        "same",
+        "other",
+        "another",
+    }
+)
 
-    The deterministic pre-split that sequencing B relies on. It is crude -
-    a state name survives it - but relaxation drops common words first, and
-    filter values tend to be common while topic words are rare.
+
+def search_terms(question: str) -> list[str]:
+    """Strip filler and operation words from a raw question to get topic terms.
+
+    The deterministic pre-split that sequencing B relies on. It remains crude:
+    a filter VALUE such as "onion" or "Maharashtra" still survives, and those
+    live in the rows rather than the catalog metadata, so they can pull
+    retrieval toward the wrong dataset. Relaxation mitigates it, imperfectly.
     """
     words = [w for w in "".join(c if c.isalnum() else " " for c in question).split() if w]
-    kept = [w for w in words if w.casefold() not in _FILLER]
+    kept = [
+        w for w in words if w.casefold() not in _FILLER and w.casefold() not in _OPERATION_WORDS
+    ]
     return kept or words
 
 

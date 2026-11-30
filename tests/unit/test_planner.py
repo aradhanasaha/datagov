@@ -265,3 +265,43 @@ def test_a_missing_action_is_treated_as_out_of_scope() -> None:
     del response.data["action"]
     plan = plan_from_response(response, CANDIDATES, "q")
     assert plan.action == "out_of_scope"
+
+
+# --- malformed clarifications ----------------------------------------------
+
+
+def test_clarify_without_a_question_is_rejected() -> None:
+    """Observed live: the planner returned action="clarify" with a fully formed
+    plan, resource_id null and clarification_question null. The user would have
+    seen an empty response, so malformed output now fails loudly."""
+    with pytest.raises(PlannerError) as exc:
+        plan_from_response(
+            _response(
+                action="clarify",
+                resource_id=None,
+                clarification_question=None,
+                clarification_options=[],
+            ),
+            CANDIDATES,
+            "q",
+        )
+    assert "no clarification question" in str(exc.value)
+
+
+def test_clarify_with_a_question_is_fine() -> None:
+    plan = plan_from_response(
+        _response(action="clarify", resource_id=None, clarification_question="Which pollutant?"),
+        CANDIDATES,
+        "q",
+    )
+    assert plan.action == "clarify"
+    assert plan.clarification is not None
+
+
+def test_out_of_scope_needs_no_clarification_question() -> None:
+    plan = plan_from_response(
+        _response(action="out_of_scope", resource_id=None, clarification_question=None),
+        CANDIDATES,
+        "q",
+    )
+    assert plan.action == "out_of_scope"

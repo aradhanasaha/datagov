@@ -31,7 +31,16 @@ class Settings(BaseSettings):
     #   gpt-4o-mini                   ->  11 output tokens
     # Reasoning tokens are billed and invisible, so effort defaults to minimal.
     openai_chat_model: str = "gpt-5-nano"
-    openai_reasoning_effort: str = "minimal"
+    # Reasoning effort is set PER TASK, because the two calls differ in kind.
+    #
+    # The planner chooses a dataset, binds columns and judges whether a
+    # follow-up continues the previous turn. Measured on one flaky follow-up,
+    # 4 runs each: minimal gave 2 correct, 1 hedge, 1 malformed; low gave 4
+    # correct. The cost is ~99 -> ~553 output tokens per call.
+    #
+    # The answerer copies already-rounded figures into prose. It needs none.
+    planner_reasoning_effort: str = "low"
+    answerer_reasoning_effort: str = "minimal"
     openai_timeout_seconds: float = 60.0
 
     # The PRD's cap. Estimated from characters, not tokenised, so it is

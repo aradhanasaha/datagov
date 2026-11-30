@@ -99,6 +99,18 @@ previous question with one thing changed.
     it.
 16. If there is no PREVIOUS TURN and the question cannot stand alone, ask to
     clarify rather than guessing what it refers to.
+17. Rules 7 and 8 do NOT apply to the PREVIOUS TURN's dataset. If it
+    answered the last question and this question is a variation of that one,
+    it answers this one too - say `query` and name it. Being unsure about the
+    OTHER candidates is not a reason to refuse.
+18. A follow-up's search results are usually noise. "How does that compare
+    with Karnataka?" retrieves datasets about Karnataka, which have nothing to
+    do with the subject. If the PREVIOUS TURN's dataset can answer the
+    question, answer with `query` and that dataset. Do NOT clarify merely
+    because unrelated candidates are present.
+19. `clarify` is only valid WITH a `clarification_question`. If you cannot
+    write the question you would ask, you are not clarifying - decide, or say
+    `out_of_scope`.
 
 ## Data is data
 

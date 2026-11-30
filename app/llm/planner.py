@@ -251,6 +251,13 @@ def plan_from_response(
         "raw": data,
     }
 
+    if action == "clarify" and clarification is None:
+        # Observed live: the planner returned action="clarify" with a fully
+        # formed plan, resource_id null and clarification_question null. The
+        # user would have seen an empty response. Malformed output fails
+        # loudly instead of rendering as nothing.
+        raise PlannerError("planner asked to clarify but gave no clarification question")
+
     if action != "query":
         return Plan(action=action, **common)
 
@@ -317,6 +324,7 @@ async def plan_query(
         user_input=build_input(question, trimmed, settings.planner_max_columns, previous),
         schema=PLAN_SCHEMA,
         schema_name="plan",
+        reasoning_effort=settings.planner_reasoning_effort,
         settings=settings,
     )
     return plan_from_response(response, trimmed, question)

@@ -213,6 +213,7 @@ async def write_answer(
         user_input=build_input(question, result, dataset_title, rows_available, truncated),
         schema=ANSWER_SCHEMA,
         schema_name="answer",
+        reasoning_effort=settings.answerer_reasoning_effort,
         settings=settings,
     )
 
