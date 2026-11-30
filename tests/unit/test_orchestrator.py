@@ -218,3 +218,36 @@ def test_real_topic_words_survive() -> None:
 def test_a_question_of_pure_operation_words_still_returns_something() -> None:
     """Returning nothing would make search match nothing at all."""
     assert search_terms("what is the average?") != []
+
+
+# --- the coverage floor in a turn ------------------------------------------
+
+
+def test_an_unanswerable_result_is_not_answerable() -> None:
+    """A turn built on below-floor candidates would be a confident wrong
+    answer; the orchestrator must refuse before spending anything."""
+    from app.search.types import SearchResult
+
+    result = SearchResult(
+        candidates=[_candidate("rid-noise")],
+        terms_used=["like"],
+        terms_dropped=["air", "quality", "delhi"],
+        relaxation_level=3,
+        total_matches=28,
+        below_floor=True,
+    )
+    assert not result.is_answerable
+    assert result.candidates  # still available as closest matches
+
+
+def test_results_at_the_floor_remain_answerable() -> None:
+    from app.search.types import SearchResult
+
+    result = SearchResult(
+        candidates=[_candidate("rid-good")],
+        terms_used=["mandi", "price"],
+        terms_dropped=["maharashtra"],
+        relaxation_level=1,
+        total_matches=1,
+    )
+    assert result.is_answerable

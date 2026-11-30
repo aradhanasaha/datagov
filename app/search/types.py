@@ -74,9 +74,19 @@ class SearchResult:
     relaxation_level: int = 0
     total_matches: int = 0
 
+    # True when nothing matched at or above the coverage floor, and these
+    # results came from relaxing below it. They are "closest matches" for
+    # FR11's suggestion list, NOT candidates an answer may be built on.
+    below_floor: bool = False
+
     @property
     def is_exact(self) -> bool:
         return self.relaxation_level == 0
+
+    @property
+    def is_answerable(self) -> bool:
+        """Candidates worth planning against."""
+        return bool(self.candidates) and not self.below_floor
 
     @property
     def is_empty(self) -> bool:

@@ -164,3 +164,52 @@ async def test_state_boost_shows_up_in_the_score_breakdown() -> None:
         for c in boosted:
             assert c.score == pytest.approx(c.bm25 + c.confirm_boost + c.state_boost)
             assert c.state_boost > 0
+
+
+# --- the coverage floor ----------------------------------------------------
+#
+# The learner's design: the gate starts at ~80% of query terms and relaxes to
+# ~50%, NEVER below. Relaxing to a single term let a rare English verb win -
+# "...air quality LIKE in Delhi" kept `like` and returned road-accident data,
+# because `like` was rarer than air, quality or delhi.
+
+
+async def test_results_above_the_floor_are_answerable() -> None:
+    result = await search(SearchRequest(topic_terms=["annual", "rainfall"]))
+    assert result.candidates
+    assert not result.below_floor
+    assert result.is_answerable
+
+
+async def test_matching_only_one_of_four_terms_is_below_the_floor() -> None:
+    """Four terms need two. One surviving term is 25% coverage."""
+    result = await search(
+        SearchRequest(topic_terms=["rainfall", "zzzqqxnota", "qqzzxalsonot", "xxnotaword"])
+    )
+    if result.candidates:
+        assert result.below_floor
+        assert not result.is_answerable
+
+
+async def test_below_floor_results_are_still_returned_for_fr11() -> None:
+    """They are the "closest datasets" the PRD wants listed, just not
+    something an answer may be built on."""
+    result = await search(
+        SearchRequest(topic_terms=["groundwater", "zzzqqxnota", "qqzzxalsonot", "xxnotaword"])
+    )
+    if result.candidates:
+        assert result.below_floor
+        assert result.candidates  # still offered as suggestions
+
+
+async def test_two_terms_may_relax_to_one() -> None:
+    """50% of 2 is 1, so dropping one of two terms is at the floor."""
+    result = await search(SearchRequest(topic_terms=["rainfall", "zzzqqxnotaword"]))
+    assert result.candidates
+    assert not result.below_floor
+    assert result.terms_used == ["rainfall"]
+
+
+async def test_a_single_term_query_is_never_below_the_floor() -> None:
+    result = await search(SearchRequest(topic_terms=["rainfall"]))
+    assert not result.below_floor

@@ -17,6 +17,7 @@ first, and the result records what was dropped so the caller can tell the user.
 
 import json
 import logging
+import math
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -35,6 +36,14 @@ logger = logging.getLogger(__name__)
 # (measured 1-791 for ordinary topics), but a heavily relaxed query can match
 # thousands, and scoring those in Python would be wasted work.
 CANDIDATE_CAP = 500
+
+# The learner's coverage floor: the gate starts at ~80% of query terms and
+# relaxes to ~50%, never below. Relaxing all the way to one term is what let
+# a rare English verb win - "...air quality LIKE in Delhi" kept `like` and
+# retrieved road-accident data, because `like` happened to be rarer than
+# `air`, `quality` or `delhi`. Below the floor, what survives is noise, and an
+# honest "no dataset fits" beats a confident wrong one.
+MIN_TERM_COVERAGE = 0.5
 
 _LEXEMES_SQL = text(
     "WITH lex AS ("
@@ -173,23 +182,46 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
     ordered = relaxation_order(dfs)  # rarest first
     state_tsquery = _state_tsquery(request.prefer_state)
 
-    # Drop from the END of `ordered`, i.e. the most common term first.
-    for level in range(len(ordered)):
-        active = ordered[: len(ordered) - level]
+    total_terms = len(ordered)
+    floor = max(1, math.ceil(total_terms * MIN_TERM_COVERAGE))
+
+    async def attempt(level: int, below_floor: bool) -> SearchResult | None:
+        active = ordered[: total_terms - level]
         rows, total = await _fetch_candidates(session, active, state_tsquery)
         if not rows:
             logger.debug("no matches for %s; relaxing", active)
-            continue
-
+            return None
         candidates = [_build_candidate(r, dfs, n_docs, avgdl) for r in rows]
         candidates.sort(key=lambda c: (-c.score, c.resource_id))
         return SearchResult(
             candidates=candidates[: request.limit],
             terms_used=active,
-            terms_dropped=ordered[len(ordered) - level :],
+            terms_dropped=ordered[total_terms - level :],
             relaxation_level=level,
             total_matches=total,
+            below_floor=below_floor,
         )
+
+    # Drop from the END of `ordered`, i.e. the most common term first, but
+    # never below the coverage floor.
+    for level in range(total_terms - floor + 1):
+        found = await attempt(level, below_floor=False)
+        if found is not None:
+            return found
+
+    # Below the floor the surviving term is often noise rather than topic -
+    # "...air quality LIKE in Delhi" kept `like` and returned road accidents.
+    # Such results are still produced, because FR11 wants the closest
+    # datasets listed, but they are marked so no answer is built on them.
+    for level in range(total_terms - floor + 1, total_terms):
+        found = await attempt(level, below_floor=True)
+        if found is not None:
+            logger.info(
+                "only matched %s of %s terms; returning closest matches only",
+                total_terms - level,
+                total_terms,
+            )
+            return found
 
     # Every term, including the rarest, matches nothing in the catalog.
     return SearchResult(

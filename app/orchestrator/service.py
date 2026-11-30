@@ -267,6 +267,34 @@ async def answer_question(
     result = await search(
         SearchRequest(topic_terms=search_terms(question), limit=settings.planner_max_candidates)
     )
+    # Nothing cleared the coverage floor, and there is no previous dataset to
+    # fall back on: the question cannot be answered from this catalog. Say so
+    # with the closest datasets, and spend NOTHING - no planner call is made.
+    if result.below_floor and previous is None:
+        closest = [
+            Source(c.resource_id, c.title, source_url(c.resource_id)) for c in result.candidates[:3]
+        ]
+        turn = TurnResult(
+            session_id=session_id,
+            type="out_of_scope",
+            question=question,
+            answer=(
+                "No dataset in the catalog covers that question. "
+                + (
+                    "The closest matches are listed, but they are unlikely to answer it."
+                    if closest
+                    else ""
+                )
+            ).strip(),
+            sources=closest,
+            coverage=(
+                f"Matched only {len(result.terms_used)} of "
+                f"{len(result.terms_used) + len(result.terms_dropped)} search terms."
+            ),
+            latency_ms=elapsed(),
+        )
+        return await _persist(session_id, question, turn, "")
+
     candidates = await _hydrate(previous, _combine(previous, result.candidates))
 
     # --- 2. plan -----------------------------------------------------------
