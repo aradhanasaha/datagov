@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>data.gov.in search</title>
+<style>
+  /* Palette roles. Dark values are declared under BOTH the OS media query and
+     the data-theme scope, so a manual toggle wins either way. */
+  :root {
+    color-scheme: light;
+    --surface-1: #ffffff;
+    --page: #f9f9f9;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11,11,11,0.10);
+    --good: #0aac23;
+    --critical: #dc3c3d;
+    --warning: #fbb315;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --surface-1: #191919;
+      --page: #0b0b0b;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --series-1: #338ced;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255,255,255,0.10);
+      --good: #0aac23;
+      --critical: #dc3c3d;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-1: #191919;
+    --page: #0b0b0b;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --series-1: #338ced;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--page);
+    color: var(--text-primary);
+  }
+  header {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 12px 16px;
+    background: var(--surface-1);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  header .spacer { flex: 1; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px; }
+
+  input, button, select {
+    font: inherit; color: inherit;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--axis); }
+  #tester { width: 150px; }
+  .muted { color: var(--text-secondary); }
+  .small { font-size: 13px; }
+
+  form#ask { display: flex; gap: 8px; margin: 0 0 20px; }
+  form#ask input { flex: 1; }
+  form#ask button { min-width: 84px; }
+
+  .turn { margin-bottom: 22px; }
+  .question {
+    font-weight: 600; margin-bottom: 10px;
+    padding-left: 10px; border-left: 3px solid var(--series-1);
+  }
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .answer { margin: 0 0 12px; }
+  .coverage { margin-top: 12px; }
+  .source a { color: var(--series-1); }
+
+  .flag {
+    display: inline-block; margin-bottom: 10px; padding: 4px 9px;
+    border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  }
+  .flag.unverified { background: rgba(251,179,21,0.16); color: var(--text-primary); }
+  .flag.error      { background: rgba(220,60,61,0.14);  color: var(--text-primary); }
+
+  /* Hero figure: the form when the result is one number. Proportional
+     figures, same sans as everything else. */
+  .hero { font-size: 48px; font-weight: 600; line-height: 1.1; margin: 4px 0 2px; }
+  .hero-label { font-size: 13px; }
+  .exact { border-bottom: 1px dotted var(--axis); cursor: help; }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td {
+    text-align: left; padding: 6px 10px 6px 0;
+    border-bottom: 1px solid var(--grid); white-space: nowrap;
+  }
+  th { color: var(--text-secondary); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  details.tableview { margin-top: 12px; }
+  details.tableview summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
+  .scroll { overflow-x: auto; margin-top: 8px; }
+
+  .rate { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+  .rate button { padding: 5px 12px; border-radius: 999px; }
+  .rate button[aria-pressed="true"][data-rating="1"]  { border-color: var(--good);     color: var(--good); }
+  .rate button[aria-pressed="true"][data-rating="-1"] { border-color: var(--critical); color: var(--critical); }
+
+  svg { display: block; max-width: 100%; }
+  svg text { font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--text-secondary); }
+  svg text.value { fill: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .tip {
+    position: fixed; pointer-events: none; z-index: 20; display: none;
+    background: var(--surface-1); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 9px; font-size: 12.5px; box-shadow: 0 2px 10px rgba(0,0,0,.14);
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>data.gov.in search</h1>
+  <label class="small muted" for="tester">tester</label>
+  <input id="tester" placeholder="your name" autocomplete="off">
+  <span class="spacer"></span>
+  <span id="session" class="small muted"></span>
+  <button id="theme" class="small" type="button">theme</button>
+  <button id="newsession" class="small" type="button">new session</button>
+</header>
+
+<main>
+  <form id="ask" autocomplete="off">
+    <input id="q" placeholder="Ask about Indian public data…" maxlength="1000" required>
+    <button type="submit">Ask</button>
+  </form>
+  <div id="log"></div>
+</main>
+
+<div class="tip" id="tip"></div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const tip = $("#tip");
+let sessionId = null;
+
+// ---------- formatting ----------
+const fmt = n => {
+  if (n === null || n === undefined || n === "") return "";
+  if (typeof n !== "number") return String(n);
+  if (Number.isInteger(n)) return n.toLocaleString();
+  return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+// Axis ticks: full under 10,000, compact above. One style per axis.
+const tick = (n, max) => max >= 10000
+  ? (Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(n % 1e6 ? 1 : 0) + "M"
+                        : (n / 1e3).toFixed(n % 1e3 ? 1 : 0) + "K")
+  : fmt(n);
+// ~px per character at the 12px system sans. Used to reserve room for a
+// value label so it is never clipped by the viewBox edge.
+const CHAR_PX = 7.2;
+const labelWidth = text => String(text).length * CHAR_PX;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function showTip(evt, html) {
+  tip.innerHTML = html;
+  tip.style.display = "block";
+  tip.style.left = Math.min(evt.clientX + 12, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = (evt.clientY - tip.offsetHeight - 10) + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+// ---------- choosing a form ----------
+// The data's job picks the form, and sometimes the right form is not a chart.
+function chooseForm(data) {
+  if (!data || !data.rows || !data.rows.length) return { kind: "none" };
+  const cols = data.columns;
+  const numericIdx = cols
+    .map((c, i) => [c, i])
+    .filter(([c, i]) => !["rows_used", "rows_excluded"].includes(c)
+                        && data.rows.every(r => r[i] === null || typeof r[i] === "number"));
+  const labelIdx = cols.map((c, i) => i).filter(i => !numericIdx.some(([, ni]) => ni === i));
+
+  // One number is a hero figure, never a one-bar bar chart.
+  if (data.rows.length === 1 && numericIdx.length >= 1) {
+    const [name, i] = numericIdx[0];
+    return { kind: "hero", label: name, value: data.rows[0][i] };
+  }
+  if (numericIdx.length < 1 || labelIdx.length < 1) return { kind: "none" };
+
+  const li = labelIdx[0], [vname, vi] = numericIdx[0];
+  const points = data.rows
+    .map(r => ({ label: String(r[li] ?? ""), value: r[vi] }))
+    .filter(p => typeof p.value === "number");
+  if (points.length < 2) return { kind: "none" };
+
+  // A label that is a year across the board means change-over-time.
+  const allYears = points.every(p => /^(19|20)\d{2}$/.test(p.label.trim()));
+  if (allYears) return { kind: "line", measure: vname, points };
+
+  // Past ~7 classes a chart stops helping; show the top ones and let the
+  // table view carry the rest.
+  const sorted = [...points].sort((a, b) => b.value - a.value);
+  return {
+    kind: "bar", measure: vname,
+    points: sorted.slice(0, 12),
+    omitted: Math.max(0, sorted.length - 12),
+  };
+}
+
+// ---------- marks ----------
+// Bars <=24px, 4px rounded data-end and square at the baseline, 2px surface
+// gap between neighbours, hairline solid grid, no legend (one series).
+function barChart({ measure, points, omitted }) {
+  const BAR = 20, GAP = 10, PADL = 170, PADT = 8, PADB = 28;
+  const max = Math.max(...points.map(p => p.value), 0) || 1;
+  // Reserve room for the value printed at the longest bar's tip. Measured,
+  // not guessed: "3,274,520.78" overflows a fixed 64px gutter.
+  const PADR = Math.max(64, labelWidth(fmt(max)) + 18);
+  const w = 720, h = PADT + points.length * (BAR + GAP) + PADB;
+  const plotW = w - PADL - PADR;
+  const peak = Math.max(...points.map(p => p.value));
+
+  const ticks = [0, max / 2, max].map(v => {
+    const x = PADL + (v / max) * plotW;
+    return `<line x1="${x}" y1="${PADT}" x2="${x}" y2="${h - PADB}" stroke="var(--grid)" stroke-width="1"/>
+            <text x="${x}" y="${h - PADB + 16}" text-anchor="middle">${esc(tick(v, max))}</text>`;
+  }).join("");
+
+  const bars = points.map((p, i) => {
+    const y = PADT + i * (BAR + GAP);
+    const bw = Math.max(2, (p.value / max) * plotW);
+    const name = p.label.length > 26 ? p.label.slice(0, 25) + "…" : p.label;
+    // Selective direct labels: only the largest bar gets a value at the tip.
+    const lbl = p.value === peak
+      ? `<text class="value" x="${PADL + bw + 8}" y="${y + BAR / 2 + 4}">${esc(fmt(p.value))}</text>` : "";
+    return `<g class="hit" data-tip="${esc(p.label)}: <b>${esc(fmt(p.value))}</b>">
+      <rect x="0" y="${y - GAP / 2}" width="${w}" height="${BAR + GAP}" fill="transparent"/>
+      <text x="${PADL - 10}" y="${y + BAR / 2 + 4}" text-anchor="end">${esc(name)}</text>
+      <path d="M${PADL},${y} h${Math.max(0, bw - 4)} a4,4 0 0 1 4,4 v${BAR - 8} a4,4 0 0 1 -4,4 H${PADL} z"
+            fill="var(--series-1)"/>
+      ${lbl}</g>`;
+  }).join("");
+
+  const more = omitted ? `<p class="small muted" style="margin:6px 0 0">${omitted} more rows in the table below.</p>` : "";
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(measure)} by category">
+    ${ticks}<line x1="${PADL}" y1="${PADT}" x2="${PADL}" y2="${h - PADB}" stroke="var(--axis)" stroke-width="1"/>
+    ${bars}</svg>${more}`;
+}
+
+// Line 2px round join/cap; end marker >=8px with a 2px surface ring.
+function lineChart({ measure, points }) {
+  const pts = [...points].sort((a, b) => +a.label - +b.label);
+  const vals = pts.map(p => p.value);
+  const lo = Math.min(...vals, 0), hi = Math.max(...vals) || 1;
+  // Room for the end label, which rides the last point.
+  const PADL = 64, PADT = 14, PADB = 30, w = 720, h = 260;
+  const PADR = Math.max(56, labelWidth(fmt(pts[pts.length - 1].value)) + 20);
+  const X = i => PADL + (i / Math.max(1, pts.length - 1)) * (w - PADL - PADR);
+  const Y = v => h - PADB - ((v - lo) / (hi - lo || 1)) * (h - PADT - PADB);
+
+  const grid = [lo, (lo + hi) / 2, hi].map(v =>
+    `<line x1="${PADL}" y1="${Y(v)}" x2="${w - PADR}" y2="${Y(v)}" stroke="var(--grid)" stroke-width="1"/>
+     <text x="${PADL - 10}" y="${Y(v) + 4}" text-anchor="end">${esc(tick(v, hi))}</text>`).join("");
+
+  const step = Math.ceil(pts.length / 8);
+  const xlab = pts.map((p, i) => i % step === 0
+    ? `<text x="${X(i)}" y="${h - PADB + 18}" text-anchor="middle">${esc(p.label)}</text>` : "").join("");
+
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${X(i)},${Y(p.value)}`).join(" ");
+  const last = pts[pts.length - 1];
+  const hits = pts.map((p, i) =>
+    `<g class="hit" data-tip="${esc(p.label)}: <b>${esc(fmt(p.value))}</b>">
+       <rect x="${X(i) - 14}" y="${PADT}" width="28" height="${h - PADT - PADB}" fill="transparent"/>
+       <circle cx="${X(i)}" cy="${Y(p.value)}" r="4" fill="var(--series-1)"
+               stroke="var(--surface-1)" stroke-width="2"/></g>`).join("");
+
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(measure)} over time">
+    ${grid}${xlab}
+    <path d="${d}" fill="none" stroke="var(--series-1)" stroke-width="2"
+          stroke-linejoin="round" stroke-linecap="round"/>
+    ${hits}
+    <text class="value" x="${X(pts.length - 1) + 10}" y="${Y(last.value) + 4}">${esc(fmt(last.value))}</text>
+  </svg>`;
+}
+
+function heroFigure(form, figures) {
+  const exact = (figures || []).find(f => f.label === form.label);
+  const title = exact
+    ? `<span class="exact" title="exact value from pandas: ${esc(exact.exact)}">${esc(fmt(form.value))}</span>`
+    : esc(fmt(form.value));
+  return `<div class="hero">${title}</div>
+          <div class="hero-label muted">${esc(form.label)}</div>`;
+}
+
+function renderTable(data) {
+  if (!data || !data.rows.length) return "";
+  const isNum = data.columns.map((_, i) => data.rows.every(r => r[i] === null || typeof r[i] === "number"));
+  const head = data.columns.map((c, i) => `<th class="${isNum[i] ? "num" : ""}">${esc(c)}</th>`).join("");
+  const body = data.rows.map(r =>
+    `<tr>${r.map((v, i) => `<td class="${isNum[i] ? "num" : ""}">${esc(fmt(v))}</td>`).join("")}</tr>`).join("");
+  const note = data.truncated ? `<p class="small muted">Table truncated.</p>` : "";
+  return `<details class="tableview"><summary>Table view (${data.rows.length} rows)</summary>
+    <div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${note}</details>`;
+}
+
+// ---------- a turn ----------
+function render(turn) {
+  const form = chooseForm(turn.data);
+  let viz = "";
+  if (form.kind === "hero") viz = heroFigure(form, turn.figures);
+  else if (form.kind === "bar") viz = barChart(form);
+  else if (form.kind === "line") viz = lineChart(form);
+
+  const flags = [];
+  if (turn.type === "error") flags.push(`<span class="flag error">error</span>`);
+  else if (turn.type === "answer" && !turn.answer_verified)
+    flags.push(`<span class="flag unverified">unverified — the model's wording failed the number check, so a templated summary is shown</span>`);
+
+  const clar = turn.clarification
+    ? `<p class="answer">${esc(turn.clarification.question)}</p>
+       <ul class="small">${turn.clarification.options.map(o => `<li>${esc(o)}</li>`).join("")}</ul>` : "";
+
+  const sources = (turn.sources || []).map(s =>
+    `<p class="small source muted">Source: <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a></p>`).join("");
+
+  const rate = turn.message_id
+    ? `<div class="rate" data-message="${turn.message_id}">
+         <span class="small muted">Was this useful?</span>
+         <button type="button" data-rating="1"  aria-pressed="false">&#128077; Yes</button>
+         <button type="button" data-rating="-1" aria-pressed="false">&#128078; No</button>
+         <span class="small muted feedback-note"></span>
+       </div>` : "";
+
+  const el = document.createElement("div");
+  el.className = "turn";
+  el.innerHTML = `<div class="question">${esc(turn.question)}</div>
+    <div class="card">
+      ${flags.join(" ")}
+      ${turn.answer ? `<p class="answer">${esc(turn.answer)}</p>` : ""}
+      ${clar}${viz}${renderTable(turn.data)}
+      ${turn.coverage ? `<p class="small muted coverage">${esc(turn.coverage)}</p>` : ""}
+      ${sources}${rate}
+      <p class="small muted">${turn.latency_ms ? turn.latency_ms.toLocaleString() + " ms" : ""}</p>
+    </div>`;
+  return el;
+}
+
+// ---------- wiring ----------
+$("#ask").addEventListener("submit", async e => {
+  e.preventDefault();
+  const input = $("#q"), question = input.value.trim();
+  if (!question) return;
+  input.value = "";
+
+  const pending = document.createElement("div");
+  pending.className = "turn";
+  pending.innerHTML = `<div class="question">${esc(question)}</div>
+    <div class="card muted">Searching the catalog…</div>`;
+  $("#log").prepend(pending);
+
+  try {
+    const res = await fetch("/v1/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: question, session_id: sessionId }),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      pending.querySelector(".card").innerHTML =
+        `<span class="flag error">${esc(body.error?.code || res.status)}</span>
+         <p class="answer">${esc(body.error?.message || "Request failed.")}</p>`;
+      return;
+    }
+    sessionId = body.session_id;
+    $("#session").textContent = "session " + sessionId.slice(0, 8);
+    pending.replaceWith(render({ ...body, question }));
+  } catch (err) {
+    pending.querySelector(".card").innerHTML =
+      `<span class="flag error">network</span><p class="answer">${esc(err)}</p>`;
+  }
+});
+
+// Feedback. A thumbs up is the only action here that teaches the ranking.
+document.addEventListener("click", async e => {
+  const btn = e.target.closest(".rate button");
+  if (!btn) return;
+  const box = btn.closest(".rate"), note = box.querySelector(".feedback-note");
+  const rating = Number(btn.dataset.rating);
+  box.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+  try {
+    const res = await fetch("/v1/feedback", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message_id: Number(box.dataset.message), rating,
+        tester: $("#tester").value.trim() || null,
+      }),
+    });
+    const body = await res.json();
+    note.textContent = !res.ok ? (body.error?.message || "could not save")
+      : body.confirmation_recorded
+        ? `thanks — this dataset now has ${body.confirm_count} confirmations`
+        : "thanks — recorded";
+  } catch { note.textContent = "could not save"; }
+});
+
+document.addEventListener("mousemove", e => {
+  const hit = e.target.closest(".hit");
+  if (hit) showTip(e, hit.dataset.tip); else hideTip();
+});
+document.addEventListener("mouseleave", hideTip);
+
+$("#theme").addEventListener("click", () => {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+});
+$("#newsession").addEventListener("click", () => {
+  sessionId = null; $("#session").textContent = ""; $("#log").innerHTML = "";
+});
+
+try { $("#tester").value = localStorage.getItem("tester") || ""; } catch {}
+$("#tester").addEventListener("change", e => {
+  try { localStorage.setItem("tester", e.target.value.trim()); } catch {}
+});
+</script>
+</body>
+</html>

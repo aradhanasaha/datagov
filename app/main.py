@@ -8,6 +8,7 @@ any error body.
 """
 
 import logging
+import pathlib
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -15,7 +16,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.errors import BAD_REQUEST, INTERNAL, ApiError, error_body
@@ -131,3 +132,16 @@ app.include_router(chat.router)
 app.include_router(sessions.router)
 app.include_router(datasets.router)
 app.include_router(feedback.router)
+
+WEB_DIR = pathlib.Path(__file__).parent / "web"
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> FileResponse:
+    """The chat page (FR13).
+
+    A single self-contained file - no CDN, no build step. The charts are
+    hand-rolled SVG so the mark specs are exact and the page keeps working
+    with the PRD's same-origin CORS policy.
+    """
+    return FileResponse(WEB_DIR / "index.html", media_type="text/html")
