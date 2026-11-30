@@ -1,0 +1,132 @@
+"""The FastAPI application.
+
+    uvicorn app.main:app --reload
+
+Every request gets an id, carried in a ContextVar so modules that know nothing
+about HTTP still log it, and returned in both the `X-Request-ID` header and
+any error body.
+"""
+
+import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.api.errors import BAD_REQUEST, INTERNAL, ApiError, error_body
+from app.api.routes import chat, datasets, health, sessions
+from app.config import get_settings
+from app.db.session import dispose_engine
+from app.observability.logging import configure_logging, new_request_id, request_id_var
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
+    settings = get_settings()
+    logger.info(
+        "starting: model=%s planner_effort=%s rate_limit=%s/min",
+        settings.openai_chat_model,
+        settings.planner_reasoning_effort,
+        settings.rate_limit_per_minute,
+    )
+    yield
+    # The engine's pool belongs to this loop; dispose it so shutdown is clean.
+    await dispose_engine()
+
+
+app = FastAPI(
+    title="data.gov.in conversational search",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+_settings = get_settings()
+if _settings.cors_allow_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_settings.cors_allow_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["*"],
+    )
+
+
+@app.middleware("http")
+async def request_context(
+    request: Request, call_next: Callable[[Request], Awaitable[object]]
+) -> object:
+    """Attach a request id and log the outcome of every request."""
+    request_id = request.headers.get("x-request-id") or new_request_id()
+    token = request_id_var.set(request_id)
+    started = time.monotonic()
+    try:
+        response = await call_next(request)
+        elapsed = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "%s %s -> %s in %sms",
+            request.method,
+            request.url.path,
+            getattr(response, "status_code", "?"),
+            elapsed,
+        )
+        response.headers["X-Request-ID"] = request_id  # type: ignore[attr-defined]
+        return response
+    finally:
+        request_id_var.reset(token)
+
+
+@app.exception_handler(ApiError)
+async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
+    logger.warning("%s %s -> %s %s", request.method, request.url.path, exc.status_code, exc.code)
+    return JSONResponse(status_code=exc.status_code, content=error_body(exc.code, exc.message))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """Starlette's own 404s and 405s, rewritten into the single error shape.
+
+    Without this an unmatched route returns {"detail": "Not Found"} and the
+    claim that every error looks the same is false.
+    """
+    if isinstance(exc, ApiError):
+        return await handle_api_error(request, exc)
+    codes = {404: "not_found", 405: "method_not_allowed"}
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=error_body(codes.get(exc.status_code, INTERNAL), str(exc.detail)),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Pydantic's shape, rewritten into the PRD's single error shape."""
+    first = exc.errors()[0] if exc.errors() else {}
+    field = ".".join(str(p) for p in first.get("loc", []) if p != "body")
+    message = first.get("msg", "invalid request")
+    return JSONResponse(
+        status_code=400,
+        content=error_body(BAD_REQUEST, f"{field}: {message}" if field else message),
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
+    """Never leak a stack trace to a caller; always leave one in the log."""
+    logger.exception("unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content=error_body(INTERNAL, "An unexpected error occurred."),
+    )
+
+
+app.include_router(health.router)
+app.include_router(chat.router)
+app.include_router(sessions.router)
+app.include_router(datasets.router)

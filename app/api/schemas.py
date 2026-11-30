@@ -1,0 +1,148 @@
+"""Request and response models.
+
+The shapes are the PRD's. One conversion happens here: TurnResult carries a
+table as a list of dicts, while the API specifies columns and rows separately.
+Converting at the boundary leaves both sides in the form that suits them.
+"""
+
+import uuid
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from app.orchestrator.types import TurnResult
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1_000)
+    session_id: uuid.UUID | None = None
+
+
+class DataTable(BaseModel):
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class SourceOut(BaseModel):
+    resource_id: str
+    title: str
+    url: str
+
+
+class ClarificationOut(BaseModel):
+    question: str
+    options: list[str] = Field(default_factory=list)
+
+
+class FigureOut(BaseModel):
+    """A number as shown, beside the exact value behind it.
+
+    The display string is what the answer text contains; `exact` is what
+    pandas computed, for a tooltip.
+    """
+
+    display: str
+    exact: float
+    label: str = ""
+
+
+class ChatResponse(BaseModel):
+    session_id: uuid.UUID
+    message_id: int | None = None
+    type: Literal["answer", "clarification", "out_of_scope", "error"]
+    answer: str | None = None
+    data: DataTable | None = None
+    sources: list[SourceOut] = Field(default_factory=list)
+    clarification: ClarificationOut | None = None
+    coverage: str = ""
+    figures: list[FigureOut] = Field(default_factory=list)
+    # False when the model's prose failed the faithfulness check and a
+    # templated summary was substituted. Surfaced so a client can mark it.
+    answer_verified: bool = False
+    latency_ms: int = 0
+
+
+class MessageOut(BaseModel):
+    id: int
+    role: str
+    content: str
+    resource_id: str | None = None
+    prompt_version: str | None = None
+
+
+class SessionMessagesResponse(BaseModel):
+    session_id: uuid.UUID
+    messages: list[MessageOut] = Field(default_factory=list)
+
+
+class DatasetOut(BaseModel):
+    resource_id: str
+    title: str
+    org: list[str] = Field(default_factory=list)
+    sector: list[str] = Field(default_factory=list)
+    coverage: str | None = None
+    score: float = 0.0
+
+
+class DatasetSearchResponse(BaseModel):
+    query: str
+    terms_used: list[str] = Field(default_factory=list)
+    terms_dropped: list[str] = Field(default_factory=list)
+    total_matches: int = 0
+    exact: bool = True
+    datasets: list[DatasetOut] = Field(default_factory=list)
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+    request_id: str
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorBody
+
+
+def to_data_table(rows: list[dict[str, Any]], truncated: bool) -> DataTable | None:
+    """Turn a list of dicts into columns plus rows.
+
+    Column order follows first appearance across the rows rather than the
+    first row alone, so a row with an extra key does not lose it.
+    """
+    if not rows:
+        return None
+    columns: list[str] = []
+    for row in rows:
+        for key in row:
+            if key not in columns:
+                columns.append(key)
+    return DataTable(
+        columns=columns,
+        rows=[[row.get(c) for c in columns] for row in rows],
+        truncated=truncated,
+    )
+
+
+def to_chat_response(turn: TurnResult) -> ChatResponse:
+    return ChatResponse(
+        session_id=turn.session_id,
+        message_id=turn.message_id,
+        type=turn.type,
+        answer=turn.answer,
+        data=to_data_table(turn.table, turn.truncated_table),
+        sources=[
+            SourceOut(resource_id=s.resource_id, title=s.title, url=s.url) for s in turn.sources
+        ],
+        clarification=(
+            ClarificationOut(
+                question=turn.clarification.question, options=turn.clarification.options
+            )
+            if turn.clarification
+            else None
+        ),
+        coverage=turn.coverage,
+        figures=[FigureOut(display=f.display, exact=f.exact, label=f.label) for f in turn.figures],
+        answer_verified=turn.answer_verified,
+        latency_ms=turn.latency_ms,
+    )

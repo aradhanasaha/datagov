@@ -55,6 +55,14 @@ class Settings(BaseSettings):
     # Both default OFF: each doubles the spend per turn.
     planner_retry_on_invalid: bool = False
 
+    # --- API --------------------------------------------------------------
+    # The PRD's numbers.
+    max_question_chars: int = 1_000
+    rate_limit_per_minute: int = 20
+    # CORS: the app serves its own minimal page, so same-origin only. Add an
+    # origin here deliberately rather than widening to "*".
+    cors_allow_origins: list[str] = []
+
 
 @lru_cache
 def get_settings() -> Settings:

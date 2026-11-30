@@ -1,0 +1,270 @@
+"""API tests. The orchestrator is mocked, so these spend nothing."""
+
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+from httpx import ASGITransport
+
+from app.api.ratelimit import RateLimiter
+from app.api.routes import chat as chat_route
+from app.api.schemas import to_data_table
+from app.llm.faithfulness import Figure
+from app.llm.types import Clarification
+from app.main import app
+from app.orchestrator.types import Source, TurnResult
+
+SESSION = uuid.uuid4()
+
+
+def _turn(**overrides: Any) -> TurnResult:
+    base: dict[str, Any] = {
+        "session_id": SESSION,
+        "type": "answer",
+        "question": "average mandi price in Maharashtra",
+        "message_id": 42,
+        "answer": "The average mandi price in Maharashtra is 3,084.99.",
+        "table": [{"mean": 3084.99}],
+        "sources": [Source("rid-1", "Mandi prices", "https://data.gov.in/resource/rid-1")],
+        "coverage": "Computed from all 269 rows.",
+        "figures": [Figure("3,084.99", 3084.9876, "mean")],
+        "answer_verified": True,
+        "rows_fetched": 269,
+        "latency_ms": 8900,
+    }
+    base.update(overrides)
+    return TurnResult(**base)
+
+
+@pytest.fixture(autouse=True)
+def reset_limiter() -> None:
+    chat_route._limiter = RateLimiter(per_minute=20)
+
+
+@pytest.fixture
+async def client() -> Any:
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+def _patch_orchestrator(monkeypatch: pytest.MonkeyPatch, turn: TurnResult) -> dict[str, Any]:
+    seen: dict[str, Any] = {}
+
+    async def fake(question: str, session_id: Any = None, settings: Any = None) -> TurnResult:
+        seen["question"] = question
+        seen["session_id"] = session_id
+        return turn
+
+    monkeypatch.setattr(chat_route, "answer_question", fake)
+    return seen
+
+
+# --- table conversion ------------------------------------------------------
+
+
+def test_rows_become_columns_and_rows() -> None:
+    table = to_data_table([{"state": "Punjab", "mean": 1.5}], truncated=False)
+    assert table is not None
+    assert table.columns == ["state", "mean"]
+    assert table.rows == [["Punjab", 1.5]]
+
+
+def test_a_key_missing_from_the_first_row_is_not_lost() -> None:
+    """Column order follows first appearance ACROSS rows, not the first row."""
+    table = to_data_table([{"a": 1}, {"a": 2, "b": 3}], truncated=False)
+    assert table is not None
+    assert table.columns == ["a", "b"]
+    assert table.rows == [[1, None], [2, 3]]
+
+
+def test_no_rows_means_no_table() -> None:
+    assert to_data_table([], truncated=False) is None
+
+
+# --- POST /v1/chat ---------------------------------------------------------
+
+
+async def test_a_question_returns_the_prd_shape(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_orchestrator(monkeypatch, _turn())
+    response = await client.post("/v1/chat", json={"message": "average mandi price?"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["type"] == "answer"
+    assert body["message_id"] == 42
+    assert body["data"]["columns"] == ["mean"]
+    assert body["sources"][0]["url"].endswith("rid-1")
+    assert body["latency_ms"] == 8900
+
+
+async def test_exact_values_travel_for_the_tooltip(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_orchestrator(monkeypatch, _turn())
+    body = (await client.post("/v1/chat", json={"message": "q"})).json()
+    assert body["figures"][0]["display"] == "3,084.99"
+    assert body["figures"][0]["exact"] == pytest.approx(3084.9876)
+
+
+async def test_an_unverified_answer_is_flagged(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The client needs to know a templated summary replaced the prose."""
+    _patch_orchestrator(monkeypatch, _turn(answer_verified=False))
+    body = (await client.post("/v1/chat", json={"message": "q"})).json()
+    assert body["answer_verified"] is False
+
+
+async def test_a_clarification_is_returned(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_orchestrator(
+        monkeypatch,
+        _turn(
+            type="clarification",
+            answer=None,
+            table=[],
+            clarification=Clarification("Which year?", ["2019", "2020"]),
+        ),
+    )
+    body = (await client.post("/v1/chat", json={"message": "q"})).json()
+    assert body["type"] == "clarification"
+    assert body["clarification"]["options"] == ["2019", "2020"]
+    assert body["data"] is None
+
+
+async def test_a_failed_turn_is_200_with_type_error(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request was fine; the turn failed. The orchestrator logged it."""
+    _patch_orchestrator(monkeypatch, _turn(type="error", answer=None, table=[]))
+    response = await client.post("/v1/chat", json={"message": "q"})
+    assert response.status_code == 200
+    assert response.json()["type"] == "error"
+
+
+async def test_the_session_id_is_passed_through(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _patch_orchestrator(monkeypatch, _turn())
+    sid = str(uuid.uuid4())
+    await client.post("/v1/chat", json={"message": "q", "session_id": sid})
+    assert str(seen["session_id"]) == sid
+
+
+# --- input validation ------------------------------------------------------
+
+
+async def test_an_empty_message_is_rejected(client: httpx.AsyncClient) -> None:
+    response = await client.post("/v1/chat", json={"message": ""})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+
+
+async def test_an_overlong_message_is_rejected(client: httpx.AsyncClient) -> None:
+    """The PRD's 1,000-character cap, which also caps prompt cost."""
+    response = await client.post("/v1/chat", json={"message": "x" * 1001})
+    assert response.status_code == 400
+
+
+async def test_a_malformed_session_id_is_rejected(client: httpx.AsyncClient) -> None:
+    response = await client.post("/v1/chat", json={"message": "q", "session_id": "nope"})
+    assert response.status_code == 400
+
+
+async def test_every_error_carries_a_request_id(client: httpx.AsyncClient) -> None:
+    body = (await client.post("/v1/chat", json={"message": ""})).json()
+    assert body["error"]["request_id"]
+    assert set(body["error"]) == {"code", "message", "request_id"}
+
+
+async def test_the_request_id_is_echoed_in_a_header(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_orchestrator(monkeypatch, _turn())
+    response = await client.post("/v1/chat", json={"message": "q"})
+    assert response.headers["X-Request-ID"]
+
+
+async def test_a_supplied_request_id_is_kept(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_orchestrator(monkeypatch, _turn())
+    response = await client.post(
+        "/v1/chat", json={"message": "q"}, headers={"X-Request-ID": "abc123"}
+    )
+    assert response.headers["X-Request-ID"] == "abc123"
+
+
+# --- rate limiting ---------------------------------------------------------
+
+
+async def test_the_rate_limit_rejects_with_429(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_orchestrator(monkeypatch, _turn())
+    chat_route._limiter = RateLimiter(per_minute=2)
+    assert (await client.post("/v1/chat", json={"message": "q"})).status_code == 200
+    assert (await client.post("/v1/chat", json={"message": "q"})).status_code == 200
+    third = await client.post("/v1/chat", json={"message": "q"})
+    assert third.status_code == 429
+    assert third.json()["error"]["code"] == "rate_limited"
+
+
+def test_a_rejected_attempt_does_not_extend_the_window() -> None:
+    """Otherwise a client hammering the endpoint never recovers."""
+    limiter = RateLimiter(per_minute=1, window_seconds=60)
+    assert limiter.check("ip", now=0.0)[0] is True
+    assert limiter.check("ip", now=1.0)[0] is False
+    assert limiter.check("ip", now=2.0)[0] is False
+    assert limiter.check("ip", now=61.0)[0] is True
+
+
+def test_clients_are_limited_independently() -> None:
+    limiter = RateLimiter(per_minute=1)
+    assert limiter.check("a", now=0.0)[0] is True
+    assert limiter.check("b", now=0.0)[0] is True
+    assert limiter.check("a", now=0.0)[0] is False
+
+
+def test_a_rejection_says_when_to_retry() -> None:
+    limiter = RateLimiter(per_minute=1, window_seconds=60)
+    limiter.check("ip", now=0.0)
+    allowed, retry_after = limiter.check("ip", now=10.0)
+    assert allowed is False
+    assert 0 < retry_after <= 61
+
+
+# --- health ----------------------------------------------------------------
+
+
+async def test_healthz_touches_no_dependencies(client: httpx.AsyncClient) -> None:
+    response = await client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+# --- one error shape, everywhere -------------------------------------------
+
+
+async def test_an_unmatched_route_uses_the_same_error_shape(
+    client: httpx.AsyncClient,
+) -> None:
+    """Starlette's default is {"detail": "Not Found"}, which would make the
+    claim that every error looks the same false."""
+    response = await client.get("/v1/does-not-exist")
+    assert response.status_code == 404
+    body = response.json()
+    assert set(body["error"]) == {"code", "message", "request_id"}
+    assert body["error"]["code"] == "not_found"
+
+
+async def test_a_wrong_method_uses_the_same_error_shape(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get("/v1/chat")
+    assert response.status_code == 405
+    assert response.json()["error"]["code"] == "method_not_allowed"
