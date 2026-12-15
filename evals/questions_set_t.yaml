@@ -1,0 +1,139 @@
+# Eval set T - the same twenty questions, typed the way people actually type.
+#
+# WHY THIS SET EXISTS
+#
+# Set A's questions are written out in full: "What is the average modal price
+# across mandis in Maharashtra?". Through the running app, testers type
+# "mandi prices maharashtra" - and the planner hedges far more on terse input.
+# Set A reported a 0% clarification rate while four of four live questions
+# came back as clarifications, so set A was measuring a phrasing nobody uses.
+#
+# Same ground truth as set A, same ids (T<n> maps to A<n>), only the wording
+# differs. The gap between A and T IS the measurement: it isolates how much
+# of the failure is caused by how a question is phrased rather than by what
+# it asks for.
+
+set: T
+kind: terse-rephrasing-of-set-A
+note: measures sensitivity to phrasing; ground truth identical to set A
+
+questions:
+  - id: T1
+    question: mandi prices maharashtra
+    expect_resource_id: 9ef84268-d588-465a-a308-a864a43d0070
+    expect_op: mean
+    expect_column: modal_price
+
+  - id: T2
+    question: rainfall by subdivision 1950
+    expect_resource_id: 8e0bd482-4aba-4d99-9cb9-ff124f6f1c2f
+    expect_op: sum
+    expect_column: annual
+
+  - id: T3
+    question: doctors at phcs 2018
+    expect_resource_id: 92c06827-fbca-4605-949b-7630d046759d
+    expect_op: sum
+    expect_column: _2018___doctors_at_phcs___in_position___p_
+
+  - id: T4
+    question: gst collection by state
+    expect_resource_id: 5d0b81aa-d513-4dfd-9f57-84571829c049
+    expect_op: sum
+    expect_column: _2023_24
+
+  - id: T5
+    question: passports issued 2022
+    expect_resource_id: 9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58a
+    expect_op: sum
+    expect_column: _2022
+
+  - id: T6
+    question: coal mine fatal accidents
+    expect_resource_id: eeb472ba-a82d-45de-a340-e61f931da632
+    expect_op: sum
+    expect_column: number_of_fatal_accident
+
+  - id: T7
+    question: economic offences 2023
+    expect_resource_id: edf66572-be04-44a0-8dc8-7ba0b74d68cd
+    expect_op: sum
+    expect_column: _2023
+
+  - id: T8
+    question: crimes against scheduled castes 2019
+    expect_resource_id: ac84a1bf-7824-45da-9420-540a68f48275
+    expect_op: sum
+    expect_column: _2019
+
+  - id: T9
+    question: pharmacists tribal phcs
+    expect_resource_id: a890cc42-e466-4f70-95c7-73759209021f
+    expect_op: sum
+    expect_column: in_position___p_
+
+  - id: T10
+    question: chcs in government buildings 2016
+    expect_resource_id: 325ede10-82fa-4b37-9a74-2016fddd5b0c
+    expect_op: sum
+    expect_column: chcs_functioning_in_govt_building___2016
+
+  - id: T11
+    question: smart cities funds released
+    expect_resource_id: 88d70cb0-41de-452b-ab8a-c467923c97f5
+    expect_op: sum
+    expect_column: total_funds_released__goi_state__
+
+  - id: T12
+    question: npca funds 2019-2020
+    expect_resource_id: e4519484-4540-47e7-9b91-4748662e38ab
+    expect_op: sum
+    expect_column: funds_allocated_in_financial_year___2019_2020
+
+  - id: T13
+    question: prisoners murdered stabbing jails
+    expect_resource_id: b450a636-757b-4dca-8808-093a097faf2e
+    expect_op: sum
+    expect_column: stabbing
+
+  - id: T14
+    question: illiterate juveniles apprehended
+    expect_resource_id: c906da5a-4eeb-4dac-be94-fa569db01b01
+    expect_op: sum
+    expect_column: education___illiterate_____col__3_
+
+  - id: T15
+    question: male university enrolment
+    expect_resource_id: 7c7acf14-5e30-41b8-88e0-3abfcd7e43e1
+    expect_op: sum
+    expect_column: caste_category___total___male
+
+  - id: T16
+    question: electricity price per unit 2013
+    expect_resource_id: 6553bfff-4dcb-40f8-9671-0357f6f571a4
+    expect_op: mean
+    expect_column: power_price_per_unit__rs_kwh_
+
+  - id: T17
+    question: power generation april 2015
+    expect_resource_id: 6353b8d2-5ef6-4f1d-a3bb-3b175962cbae
+    expect_op: sum
+    expect_column: actual_generation
+
+  - id: T18
+    question: so2 chhattisgarh 2013
+    expect_resource_id: 726e7156-fd6b-4264-945b-0608ae0c0683
+    expect_op: mean
+    expect_column: so2
+
+  - id: T19
+    question: rspm odisha 2007
+    expect_resource_id: 259dce5c-6ba0-4c62-8548-60bf75fab66d
+    expect_op: mean
+    expect_column: rspm_pm10
+
+  - id: T20
+    question: no2 chhattisgarh 2013
+    expect_resource_id: 726e7156-fd6b-4264-945b-0608ae0c0683
+    expect_op: max
+    expect_column: no2

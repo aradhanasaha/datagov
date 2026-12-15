@@ -127,19 +127,43 @@ Honest numbers on set A, 20 questions, against the PRD's targets:
 | | 30 Nov | now | target |
 |---|---|---|---|
 | expected dataset offered | 45% | **55%** | — |
-| planner then chose it | 20% | **35%** | 80% |
-| plan validity | 45% | 50% | 95% |
-| filters correct | 60% | **75%** | — |
-| latency p95 | 12.8 s | **6.1 s** | 6 s |
+| planner then chose it | 20% | **50%** | 80% |
+| plan validity | 45% | **55%** | 95% |
+| filters correct | 60% | **80%** | — |
+| latency p95 | 12.8 s | **5.0 s** | 6 s |
 
-**It does not meet its targets yet.** Retrieval is the dominant failure: most
-remaining misses are questions where search never offers the right dataset,
-because relaxation still keeps rare-but-meaningless words over real topic
-words. The planner also hedges — it asks to clarify more often than it should,
-especially on terse questions.
+**It does not meet its targets yet.** Retrieval is now almost the *only*
+failure: 9 of set A's 10 remaining misses are questions where search never
+offers the right dataset, because relaxation still keeps rare-but-meaningless
+words over real topic words. Once the right dataset is offered, the planner
+picks it 10 times out of 11.
 
 Everything in that table was measured by the runner in this repo, and every
 change above was measured before and after.
+
+### A set that measures how people actually type
+
+Set A's questions are written out in full. Testers type `mandi prices
+maharashtra`. That gap is itself measurable, so `questions_set_t.yaml` is set A
+rephrased the way people type, with identical ground truth — and it found a
+failure set A could not see:
+
+| set A phrasing | set T phrasing | |
+|---|---|---|
+| 0% | **25%** | asked to clarify |
+| 90% | 55% | produced an actionable plan |
+
+The planner was not hedging about *which dataset*. It was hedging about which
+**slice** — "which commodity, and which year?" — on questions where one
+dataset was already the clear answer. A detail the question leaves out is not
+missing, it is unrestricted, and the answer already states which rows it used.
+Teaching the prompt that (`planner_v3.md`, rules 13–16) moved set T's
+clarification rate from 25% to 5% and its actionable rate from 55% to 75%,
+and improved set A by 15 points at the same time.
+
+Refusal survived the change, which was the thing to check: on both sets the
+planner still says "no dataset fits" rather than answering from candidates
+that do not contain the right one.
 
 ---
 

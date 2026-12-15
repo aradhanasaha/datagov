@@ -39,7 +39,7 @@ from app.search.types import Candidate
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "planner_v2"
+PROMPT_VERSION = "planner_v3"
 
 _OPS = ["sum", "mean", "min", "max", "count", "none"]
 
