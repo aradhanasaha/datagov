@@ -305,3 +305,68 @@ def test_out_of_scope_needs_no_clarification_question() -> None:
         "q",
     )
     assert plan.action == "out_of_scope"
+
+
+# --- columns arriving with their rendering attached ------------------------
+#
+# Columns are shown as `id (Label) [type]` and the model sometimes copies the
+# whole token. Seen live three times in one eval run:
+#   'actual_generation (ACTUAL GENERATION) [double]'
+
+
+def test_a_column_with_its_label_attached_is_accepted() -> None:
+    plan = plan_from_response(
+        _response(
+            aggregation={
+                "op": "mean",
+                "column": "modal_price (Modal Price) [double]",
+                "group_by": [],
+            }
+        ),
+        CANDIDATES,
+        "q",
+    )
+    assert plan.aggregation is not None
+    assert plan.aggregation.column == "modal_price"
+
+
+def test_a_decorated_filter_column_is_accepted() -> None:
+    plan = plan_from_response(
+        _response(filters=[{"column": "state (State) [keyword]", "value": "Punjab"}]),
+        CANDIDATES,
+        "q",
+    )
+    assert plan.filters == {"state": "Punjab"}
+
+
+def test_a_decorated_group_by_is_accepted() -> None:
+    plan = plan_from_response(
+        _response(
+            aggregation={
+                "op": "mean",
+                "column": "modal_price",
+                "group_by": ["district (District) [keyword]"],
+            }
+        ),
+        CANDIDATES,
+        "q",
+    )
+    assert plan.aggregation is not None
+    assert plan.aggregation.group_by == ["district"]
+
+
+def test_a_genuinely_unknown_column_is_still_rejected() -> None:
+    """Leniency must not become guessing: if the leading word is not a real
+    column either, the plan still fails."""
+    with pytest.raises(PlannerError):
+        plan_from_response(
+            _response(
+                aggregation={
+                    "op": "mean",
+                    "column": "invented_column (Invented) [double]",
+                    "group_by": [],
+                }
+            ),
+            CANDIDATES,
+            "q",
+        )

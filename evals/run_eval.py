@@ -33,6 +33,7 @@ from typing import Any
 import yaml
 
 from app.compute.service import compute
+from app.config import get_settings
 from app.db.session import session_scope
 from app.llm.answerer import write_answer
 from app.llm.planner import dry_run, plan_query
@@ -101,7 +102,12 @@ async def run_one(q: dict[str, Any], stage: str) -> Outcome:
     started = time.monotonic()
 
     try:
-        result = await search(SearchRequest(topic_terms=search_terms(out.question), limit=5))
+        result = await search(
+            SearchRequest(
+                topic_terms=search_terms(out.question),
+                limit=get_settings().planner_max_candidates,
+            )
+        )
         out.below_floor = result.below_floor
         ids = [c.resource_id for c in result.candidates]
         if expected in ids:
@@ -286,7 +292,12 @@ async def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         total = 0
         for q in questions:
-            result = await search(SearchRequest(topic_terms=search_terms(q["question"]), limit=5))
+            result = await search(
+                SearchRequest(
+                    topic_terms=search_terms(q["question"]),
+                    limit=get_settings().planner_max_candidates,
+                )
+            )
             total += dry_run(q["question"], result.candidates)
         calls = len(questions) * (2 if args.stage == "full" else 1)
         print(f"\n  {len(questions)} questions, stage={args.stage}")

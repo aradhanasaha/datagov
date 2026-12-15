@@ -45,8 +45,11 @@ A single JSON object matching the given schema.
 
 1. Never invent a resource id or a column id. Every identifier you return must
    appear verbatim in the candidate list.
-2. A column's label tells you what it means; its `column_id` is what you must
-   write. `State/ UT` may have the id `state_ut`.
+2. A column is shown as `column_id (Human Label) [type]`. Write ONLY the
+   `column_id` - the first word, before the bracket. For
+   `actual_generation (ACTUAL GENERATION) [double]` you write
+   `actual_generation`, never the whole string. The label tells you what the
+   column means; the id is what you must write.
 3. Only use a numeric column for `sum`, `mean`, `min` or `max`. A column marked
    `keyword` holds text, even if it looks like it should hold numbers.
 4. If the question names a place, a year or a category, that belongs in

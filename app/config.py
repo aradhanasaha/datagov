@@ -30,7 +30,10 @@ class Settings(BaseSettings):
     #   gpt-5-nano  reasoning=minimal ->  23 output tokens
     #   gpt-4o-mini                   ->  11 output tokens
     # Reasoning tokens are billed and invisible, so effort defaults to minimal.
-    openai_chat_model: str = "gpt-5-nano"
+    # gpt-5-nano was DEPRECATED and started returning 404 mid-project, which
+    # is precisely why the PRD says never hard-code the model. Changing it is
+    # one line here plus an eval re-run.
+    openai_chat_model: str = "gpt-5.4-nano"
     # Reasoning effort is set PER TASK, because the two calls differ in kind.
     #
     # The planner chooses a dataset, binds columns and judges whether a
@@ -49,7 +52,12 @@ class Settings(BaseSettings):
     llm_max_input_tokens: int = 6_000
 
     # How much of the catalog goes into a planner prompt.
-    planner_max_candidates: int = 5
+    # Raised from 5 after the eval showed five of twenty failures had the
+    # right dataset MATCHED but ranked 6, 8, 9, 17 or 22 - outside the window
+    # the planner was shown. Ten catches three of those five. Cost: ~2,400
+    # tokens of prompt at 5 candidates, ~4,000 at 10, and 25 would breach the
+    # 6,000 cap.
+    planner_max_candidates: int = 10
     planner_max_columns: int = 25
 
     # Both default OFF: each doubles the spend per turn.

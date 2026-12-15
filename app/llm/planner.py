@@ -206,6 +206,22 @@ def _parse_aggregation(raw: dict[str, Any]) -> Aggregation | None:
     )
 
 
+def _coerce_column(name: str, schema: DatasetSchema) -> str:
+    """Accept a column written as the whole rendered string.
+
+    Columns are shown to the model as `id (Label) [type]`, and it sometimes
+    copies the entire token - "actual_generation (ACTUAL GENERATION) [double]"
+    where "actual_generation" was wanted. The id is the leading word, so take
+    it, but ONLY when that leading word is a real column. Anything else is
+    returned untouched so validation still rejects it loudly rather than
+    quietly guessing what the model meant.
+    """
+    if name in schema.column_types:
+        return name
+    head = name.split()[0].strip() if name.split() else name
+    return head if head in schema.column_types else name
+
+
 def _parse_filters(raw: list[dict[str, Any]] | None) -> dict[str, str]:
     filters: dict[str, str] = {}
     for item in raw or []:
@@ -270,8 +286,14 @@ def plan_from_response(
         )
 
     schema = _schema_for(chosen)
-    filters = _parse_filters(data.get("filters"))
+    filters = {_coerce_column(k, schema): v for k, v in _parse_filters(data.get("filters")).items()}
     aggregation = _parse_aggregation(data.get("aggregation") or {})
+    if aggregation is not None:
+        aggregation = Aggregation(
+            op=aggregation.op,
+            column=_coerce_column(aggregation.column, schema) if aggregation.column else None,
+            group_by=[_coerce_column(g, schema) for g in aggregation.group_by],
+        )
 
     try:
         validate_request(schema, filters=filters)
@@ -289,6 +311,36 @@ def plan_from_response(
     )
 
 
+# Column counts tried, widest first, when a prompt must be made to fit.
+# Showing fewer columns per candidate is better than showing fewer
+# candidates: the eval found five failures where the right dataset was
+# matched but ranked outside the window it was shown.
+_COLUMN_STEPS = (25, 20, 16, 12, 9, 6)
+
+
+def build_input_within_budget(
+    question: str,
+    candidates: list[Candidate],
+    previous: PreviousTurn | None,
+    settings: Settings,
+) -> tuple[str, int]:
+    """Assemble the prompt, trimming columns until it fits the token cap.
+
+    Raising the candidate window from 5 to 10 pushed one real question to
+    6,366 tokens against a 6,000 cap, where it would have been refused
+    outright. Rather than pick a smaller column constant by guesswork, shrink
+    only as far as needed and report what was used.
+    """
+    instructions = estimate_tokens(load_prompt(PROMPT_VERSION))
+    for columns in _COLUMN_STEPS:
+        text = build_input(question, candidates, columns, previous)
+        if instructions + estimate_tokens(text) <= settings.llm_max_input_tokens:
+            return text, columns
+    # Even the narrowest view is too large; return it and let the client's
+    # cap raise, which is louder than silently sending an oversized prompt.
+    return build_input(question, candidates, _COLUMN_STEPS[-1], previous), _COLUMN_STEPS[-1]
+
+
 def dry_run(
     question: str,
     candidates: list[Candidate],
@@ -298,7 +350,7 @@ def dry_run(
     """Assemble the prompt and estimate its size WITHOUT calling the API."""
     settings = settings or get_settings()
     instructions = load_prompt(PROMPT_VERSION)
-    user_input = build_input(question, candidates, settings.planner_max_columns, previous)
+    user_input, _ = build_input_within_budget(question, candidates, previous, settings)
     return estimate_tokens(instructions) + estimate_tokens(user_input)
 
 
@@ -319,9 +371,12 @@ async def plan_query(
         )
 
     trimmed = candidates[: settings.planner_max_candidates]
+    user_input, columns_shown = build_input_within_budget(question, trimmed, previous, settings)
+    if columns_shown < settings.planner_max_columns:
+        logger.info("trimmed to %s columns per candidate to fit the token cap", columns_shown)
     response = await structured_call(
         instructions=load_prompt(PROMPT_VERSION),
-        user_input=build_input(question, trimmed, settings.planner_max_columns, previous),
+        user_input=user_input,
         schema=PLAN_SCHEMA,
         schema_name="plan",
         reasoning_effort=settings.planner_reasoning_effort,
