@@ -237,3 +237,59 @@ async def test_a_long_question_still_only_needs_two_terms() -> None:
 async def test_a_single_term_query_is_never_below_the_floor() -> None:
     result = await search(SearchRequest(topic_terms=["rainfall"]))
     assert not result.below_floor
+
+
+# --- the query must look for the lexemes the index actually stores ----------
+#
+# These exist because 365 tests passed while 38.6% of the real catalog's
+# vocabulary could not be matched by any query at all. Stemming is not
+# idempotent: `_resolve_terms` turns "subdivision" into the stored lexeme
+# `subdivis`, and re-stemming THAT through to_tsquery('english', ...) asked
+# the index for `subdivi`, which no document contains. Every test above kept
+# passing because it searched words like "rainfall" and "annual" whose
+# lexemes happen to be stem-stable.
+
+
+async def test_a_word_whose_stem_is_itself_stemmable_is_findable() -> None:
+    """"subdivision" -> `subdivis` -> re-stemmed -> `subdivi` -> nothing.
+
+    The regression in one line. The fixture contains sub-divisional rainfall
+    data, so this returning nothing means the query and the index disagree.
+    """
+    result = await search(SearchRequest(topic_terms=["subdivision"], limit=10))
+    assert result.candidates, "a word present in the corpus found no documents"
+    assert result.total_matches > 0
+
+
+async def test_no_indexed_term_is_unreachable() -> None:
+    """The general invariant, not three hand-picked words.
+
+    Every lexeme in `term_df` was put there by indexing a document, so a
+    query for it must match at least one document. If it does not, the
+    query path and the index path have drifted apart - which is exactly the
+    failure this file previously could not see, because `term_df` went on
+    reporting a healthy document frequency for words the index could not
+    find.
+    """
+    from sqlalchemy import text
+
+    from app.db.session import session_scope
+
+    async with session_scope() as session:
+        unreachable = (
+            await session.execute(
+                text(
+                    "SELECT td.term, td.df FROM term_df td WHERE NOT EXISTS ("
+                    "  SELECT 1 FROM datasets d"
+                    # quote_literal is lexeme_tsquery's single-term case,
+                    # expressed in SQL so the check runs over every term at once.
+                    "  WHERE d.search_vec @@ CAST(quote_literal(td.term) AS tsquery)"
+                    ") ORDER BY td.df DESC LIMIT 20"
+                )
+            )
+        ).all()
+
+    assert not unreachable, (
+        "terms are indexed but cannot be matched by a query: "
+        + ", ".join(f"{r.term}(df={r.df})" for r in unreachable)
+    )

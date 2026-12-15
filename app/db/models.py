@@ -35,6 +35,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 TEXT_SEARCH_CONFIG = "english"
 
 
+
 class Base(DeclarativeBase):
     pass
 

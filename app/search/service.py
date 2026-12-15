@@ -77,10 +77,45 @@ _CANDIDATES_SQL = (
     "       {state_expr} AS mentions_state, "
     "       count(*) OVER () AS total_matches "
     "FROM datasets d "
-    f"WHERE d.search_vec @@ to_tsquery('{TEXT_SEARCH_CONFIG}', :tsquery) "
-    f"ORDER BY ts_rank(d.search_vec, to_tsquery('{TEXT_SEARCH_CONFIG}', :tsquery)) DESC "
+    "WHERE d.search_vec @@ CAST(:tsquery AS tsquery) "
+    # Filter on :tsquery (AND, possibly relaxed) but order by :rank_tsquery
+    # (OR over EVERY term the user gave). The cap below truncates, so it has
+    # to truncate by the same notion of relevance Python will score with --
+    # ordering by the relaxed query would cut datasets that contain a dropped
+    # term, which are exactly the ones scoring is about to promote.
+    "ORDER BY ts_rank(d.search_vec, CAST(:rank_tsquery AS tsquery)) DESC "
     "LIMIT :cap"
 )
+
+
+def lexeme_tsquery(lexemes: list[str], operator: str = "&") -> str:
+    """Build a tsquery from lexemes ALREADY RESOLVED against the index.
+
+    These lexemes came out of `to_tsvector(TEXT_SEARCH_CONFIG, ...)`, so they
+    are the exact tokens stored in `search_vec`. They must go back verbatim.
+    Handing them to `to_tsquery(config, ...)` re-analyses them, and that broke
+    retrieval twice over:
+
+      STEMMING IS NOT IDEMPOTENT. "subdivision" indexes as `subdivis`;
+      re-stemming that asks the index for `subdivi`, which no document holds.
+      38.6% of the catalog's 48,283 indexed terms - overwhelmingly those whose
+      stem still ends in -s - could not be matched by any query at all.
+
+      A HYPHENATED LEXEME BECOMES A PHRASE QUERY. `crop-wis` re-parses to
+      `'crop-wis' <-> 'crop' <-> 'wis'`, demanding three tokens at consecutive
+      positions, while the document actually holds `'crop-wis':1 'crop':2
+      'wise':3`. The adjacency fails on the third token and the match is lost.
+
+    Both were silent because `term_df` is built from the documents and went on
+    reporting a healthy document frequency for words the index could not find,
+    so IDF said the word was common while the query returned nothing.
+
+    Casting a quoted literal performs no stemming, no parsing and no phrase
+    construction - the lexeme is matched as itself. `operator` is "&" for the
+    candidate filter and "|" for the ranking expression.
+    """
+    quoted = ["'" + lex.replace("'", "''") + "'" for lex in lexemes if lex]
+    return f" {operator} ".join(quoted)
 
 
 def _decode_json(value: Any, fallback: Any) -> Any:
@@ -141,11 +176,39 @@ def _state_tsquery(prefer_state: str | None) -> str | None:
 
 async def _fetch_candidates(
     session: AsyncSession,
-    lexemes: list[str],
+    required: list[str],
+    scored: list[str],
     state_tsquery: str | None,
 ) -> tuple[list[Any], int]:
-    """Run one AND query and return (rows, total matches before the cap)."""
+    """Run one AND query and return (rows, total matches before the cap).
+
+    `required` and `scored` are deliberately different sets, and keeping them
+    apart is the point of this function.
+
+    FILTERING is what `required` does: the AND tsquery that decides which rows
+    come back at all. Relaxation shrinks it, because a query that matches
+    nothing is useless.
+
+    SCORING is what `scored` does: the lexemes whose term frequencies are read
+    out of `search_vec` for BM25. It stays the FULL set the user asked for,
+    even the terms relaxation has dropped.
+
+    Passing the relaxed set to both was a real bug. "illiterate juveniles
+    apprehended" drops `illiterate` (it is the commonest of the three), and
+    with it gone from scoring too, the one dataset about the education
+    background of juveniles became indistinguishable from the 132 others
+    merely about juveniles being apprehended - it sorted to 126th and was
+    never shown. The word the user cared about most had stopped counting.
+
+    So a relaxed term stops being REQUIRED but keeps being REWARDED: a dataset
+    that happens to contain it outranks one that does not. That is the
+    ordinary distinction between a filter and a ranking signal, and conflating
+    the two is what made relaxation destroy the ranking it was meant to save.
+    """
     state_expr = (
+        # TEXT_SEARCH_CONFIG, not LEXEME_QUERY_CONFIG: _state_tsquery builds
+        # this from the RAW words of a place name, which have not been
+        # resolved to lexemes yet and so do still need stemming.
         f"d.search_vec @@ to_tsquery('{TEXT_SEARCH_CONFIG}', :state_tsquery)"
         if state_tsquery
         else "false"
@@ -154,8 +217,12 @@ async def _fetch_candidates(
         bindparam("lexemes", type_=ARRAY(Text()))
     )
     params: dict[str, Any] = {
-        "lexemes": lexemes,
-        "tsquery": " & ".join(lexemes),
+        "lexemes": scored,
+        "tsquery": lexeme_tsquery(required, "&"),
+        # OR, not AND: an AND of every term is what failed to match in the
+        # first place. ts_rank over the OR rises with the number of the
+        # user's terms a dataset contains, which is the order the cap wants.
+        "rank_tsquery": lexeme_tsquery(scored, "|"),
         "cap": CANDIDATE_CAP,
     }
     if state_tsquery:
@@ -222,12 +289,33 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
 
     async def attempt(level: int, below_floor: bool) -> SearchResult | None:
         active = ordered[: total_terms - level]
-        rows, total = await _fetch_candidates(session, active, state_tsquery)
+        # `ordered` (every term) is scored; `active` (the surviving ones) is
+        # all that is required to match. See _fetch_candidates.
+        rows, total = await _fetch_candidates(session, active, ordered, state_tsquery)
         if not rows:
             logger.debug("no matches for %s; relaxing", active)
             return None
         candidates = [_build_candidate(r, dfs, n_docs, avgdl, spelling) for r in rows]
-        candidates.sort(key=lambda c: (-c.score, c.resource_id))
+        # COVERAGE FIRST, then BM25 within each coverage tier.
+        #
+        # The AND filter was itself a coverage requirement: match every term
+        # or do not come back. Relaxation has to weaken it, or nothing
+        # matches - but weakening it to NOTHING is what broke the ranking.
+        # Once `illiterate` is no longer required, the dataset that does
+        # contain it competes on BM25 alone against 132 that do not, and
+        # BM25 is a sum: a high term frequency on two words can outscore a
+        # complete match on three. It sorted 93rd.
+        #
+        # So relaxation demotes coverage from a hard filter to the primary
+        # sort key rather than discarding it. A dataset containing more of
+        # the words the user actually typed ranks above one containing
+        # fewer, and BM25 settles the order inside each tier - where every
+        # candidate matches the same number of terms and BM25 is comparing
+        # like with like, which is when it is trustworthy.
+        #
+        # It is also the ranking that can be explained: "contains 3 of your
+        # 4 words" is something a user can check, and a BM25 float is not.
+        candidates.sort(key=lambda c: (-len(c.matched_terms), -c.score, c.resource_id))
         return SearchResult(
             candidates=candidates[: request.limit],
             terms_used=[spelling.get(t, t) for t in active],
