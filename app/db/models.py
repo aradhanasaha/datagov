@@ -24,7 +24,15 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 # Postgres text-search configuration for search_vec. It is baked into a
 # GENERATED column, so changing it requires a migration, not a config change.
 # This also guarantees query-time to_tsquery() uses the same analyser.
-TEXT_SEARCH_CONFIG = "simple"
+# `english` stems, so "murdered" matches "Murder" and "crimes" matches
+# "Crime" - measured as three eval failures under `simple`. Stemming applies
+# to the query and the document alike, so place names still match themselves
+# even when the stem looks odd ("Puducherry" -> "puducherri").
+#
+# Changing this requires a migration AND matching query-time to_tsquery calls,
+# which is why app/search/service.py imports this constant rather than
+# spelling the config out again.
+TEXT_SEARCH_CONFIG = "english"
 
 
 class Base(DeclarativeBase):

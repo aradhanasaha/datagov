@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import Text
 
+from app.db.models import TEXT_SEARCH_CONFIG
 from app.db.session import session_scope
 from app.search.bm25 import bm25_score, confirm_boost, relaxation_order, state_boost
 from app.search.types import Candidate, SearchRequest, SearchResult
@@ -53,13 +54,15 @@ CANDIDATE_CAP = 500
 # two words that co-occur in the same dataset rarely are.
 MIN_TERMS_MATCHED = 2
 
+# Each input term is resolved SEPARATELY, so every lexeme keeps a link back
+# to the word the user actually typed. With stemming on, the lexeme is not
+# the word - "rainfall" becomes "rainfal" - and reporting stems to a reader
+# looks like a bug: "Showing matches for: rainfal | subdivis".
 _LEXEMES_SQL = text(
-    "WITH lex AS ("
-    "  SELECT DISTINCT l.lexeme AS lexeme"
-    "  FROM unnest(to_tsvector('simple', :raw)) AS l"
-    ") "
-    "SELECT lex.lexeme, COALESCE(td.df, 0) AS df "
-    "FROM lex LEFT JOIN term_df td ON td.term = lex.lexeme"
+    "SELECT t.term AS raw, l.lexeme, COALESCE(td.df, 0) AS df "
+    "FROM unnest(CAST(:terms AS text[])) AS t(term) "
+    f"CROSS JOIN LATERAL unnest(to_tsvector('{TEXT_SEARCH_CONFIG}', t.term)) AS l "
+    "LEFT JOIN term_df td ON td.term = l.lexeme"
 )
 
 _STATS_SQL = text("SELECT n_docs, avgdl FROM corpus_stats WHERE id = 1")
@@ -74,8 +77,8 @@ _CANDIDATES_SQL = (
     "       {state_expr} AS mentions_state, "
     "       count(*) OVER () AS total_matches "
     "FROM datasets d "
-    "WHERE d.search_vec @@ to_tsquery('simple', :tsquery) "
-    "ORDER BY ts_rank(d.search_vec, to_tsquery('simple', :tsquery)) DESC "
+    f"WHERE d.search_vec @@ to_tsquery('{TEXT_SEARCH_CONFIG}', :tsquery) "
+    f"ORDER BY ts_rank(d.search_vec, to_tsquery('{TEXT_SEARCH_CONFIG}', :tsquery)) DESC "
     "LIMIT :cap"
 )
 
@@ -92,19 +95,32 @@ def _decode_json(value: Any, fallback: Any) -> Any:
     return value
 
 
-async def _resolve_terms(session: AsyncSession, topic_terms: list[str]) -> dict[str, int]:
-    """Normalise the caller's words to Postgres lexemes and look up their df.
+async def _resolve_terms(
+    session: AsyncSession, topic_terms: list[str]
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Resolve the caller's words to lexemes, their df, and back again.
 
-    Normalisation is done BY POSTGRES rather than in Python, so the tokens used
-    for scoring are exactly the tokens stored in `search_vec`. A Python
-    tokeniser would drift from to_tsvector('simple', ...) over hyphens, numbers
-    and punctuation, and the mismatch would be silent.
+    Normalisation is done BY POSTGRES rather than in Python, so the tokens
+    used for scoring are exactly the tokens stored in `search_vec`. A Python
+    tokeniser would drift from to_tsvector(TEXT_SEARCH_CONFIG, ...) over
+    hyphens, numbers and punctuation, and the mismatch would be silent.
+
+    Returns (df by lexeme, original spelling by lexeme). The second map exists
+    so the user is told which of THEIR words were used or dropped, rather than
+    the stems those words produced.
     """
-    raw = " ".join(t for t in topic_terms if t and t.strip())
-    if not raw.strip():
-        return {}
-    rows = (await session.execute(_LEXEMES_SQL, {"raw": raw})).all()
-    return {row.lexeme: int(row.df) for row in rows}
+    terms = [t.strip() for t in topic_terms if t and t.strip()]
+    if not terms:
+        return {}, {}
+    rows = (await session.execute(_LEXEMES_SQL, {"terms": terms})).all()
+    dfs: dict[str, int] = {}
+    spelling: dict[str, str] = {}
+    for row in rows:
+        dfs[row.lexeme] = int(row.df)
+        # First word wins when two words stem alike, so the reader always
+        # sees something they actually typed.
+        spelling.setdefault(row.lexeme, row.raw)
+    return dfs, spelling
 
 
 async def _corpus_stats(session: AsyncSession) -> tuple[int, float]:
@@ -130,7 +146,9 @@ async def _fetch_candidates(
 ) -> tuple[list[Any], int]:
     """Run one AND query and return (rows, total matches before the cap)."""
     state_expr = (
-        "d.search_vec @@ to_tsquery('simple', :state_tsquery)" if state_tsquery else "false"
+        f"d.search_vec @@ to_tsquery('{TEXT_SEARCH_CONFIG}', :state_tsquery)"
+        if state_tsquery
+        else "false"
     )
     stmt = text(_CANDIDATES_SQL.format(state_expr=state_expr)).bindparams(
         bindparam("lexemes", type_=ARRAY(Text()))
@@ -148,7 +166,13 @@ async def _fetch_candidates(
     return list(rows), total
 
 
-def _build_candidate(row: Any, dfs: dict[str, int], n_docs: int, avgdl: float) -> Candidate:
+def _build_candidate(
+    row: Any,
+    dfs: dict[str, int],
+    n_docs: int,
+    avgdl: float,
+    spelling: dict[str, str] | None = None,
+) -> Candidate:
     tfs = {k: int(v) for k, v in _decode_json(row.tfs_json, {}).items()}
     doc_len = int(row.doc_len or 0)
     return Candidate(
@@ -159,7 +183,8 @@ def _build_candidate(row: Any, dfs: dict[str, int], n_docs: int, avgdl: float) -
         fields=_decode_json(row.fields_json, []),
         doc_len=doc_len,
         confirm_count=int(row.confirm_count or 0),
-        matched_terms=sorted(tfs),
+        # The user's own words, not the stems they produced.
+        matched_terms=sorted((spelling or {}).get(t, t) for t in tfs),
         bm25=bm25_score(tfs, dfs, n_docs, doc_len, avgdl),
         confirm_boost=confirm_boost(int(row.confirm_count or 0)),
         state_boost=state_boost(bool(row.mentions_state)),
@@ -182,7 +207,7 @@ async def search(request: SearchRequest, session: AsyncSession | None = None) ->
 
 
 async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult:
-    dfs = await _resolve_terms(session, request.topic_terms)
+    dfs, spelling = await _resolve_terms(session, request.topic_terms)
     if not dfs:
         return SearchResult()
 
@@ -201,12 +226,12 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
         if not rows:
             logger.debug("no matches for %s; relaxing", active)
             return None
-        candidates = [_build_candidate(r, dfs, n_docs, avgdl) for r in rows]
+        candidates = [_build_candidate(r, dfs, n_docs, avgdl, spelling) for r in rows]
         candidates.sort(key=lambda c: (-c.score, c.resource_id))
         return SearchResult(
             candidates=candidates[: request.limit],
-            terms_used=active,
-            terms_dropped=ordered[total_terms - level :],
+            terms_used=[spelling.get(t, t) for t in active],
+            terms_dropped=[spelling.get(t, t) for t in ordered[total_terms - level :]],
             relaxation_level=level,
             total_matches=total,
             below_floor=below_floor,
@@ -236,7 +261,7 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
     # Every term, including the rarest, matches nothing in the catalog.
     return SearchResult(
         terms_used=[],
-        terms_dropped=ordered,
+        terms_dropped=[spelling.get(t, t) for t in ordered],
         relaxation_level=len(ordered),
         total_matches=0,
     )
