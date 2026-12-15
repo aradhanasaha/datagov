@@ -17,6 +17,7 @@ first, and the result records what was dropped so the caller can tell the user.
 
 import json
 import logging
+import re
 from typing import Any
 
 from sqlalchemy import bindparam, text
@@ -28,7 +29,7 @@ from app.db.models import TEXT_SEARCH_CONFIG
 from app.db.session import session_scope
 from app.search.bm25 import bm25_score, confirm_boost, relaxation_order, state_boost
 from app.search.types import Candidate, SearchRequest, SearchResult
-from app.search.years import extract_years
+from app.search.years import YearRange, extract_years
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,69 @@ _CANDIDATES_SQL = (
     "ORDER BY ts_rank(d.search_vec, CAST(:rank_tsquery AS tsquery)) DESC "
     "LIMIT :cap"
 )
+
+
+# A year in the question is a PERIOD, not a word.
+#
+# "rainfall by subdivision 1950" was unanswerable because `1950` was ANDed
+# against the catalog text, and "Sub Divisional Monthly Rainfall from 1901 to
+# 2017" does not contain the token 1950 - it states a RANGE. No dataset
+# covering a span can contain every year token inside it, so requiring the
+# year excludes exactly the datasets with the broadest coverage.
+#
+# Dropping the year from the AND is not enough on its own, because 20% of the
+# catalog is year-variant families whose titles differ ONLY by the year
+# ("Ambient Air Quality ... 2007 / 2008 / 2009"), where the year is the only
+# thing that tells them apart. So the year moves from the filter to the sort,
+# where `extract_years` already reads the period off each title:
+#
+#     covers the year            -> ranks first   (both cases above)
+#     says nothing about a year  -> ranks next    (silence is not evidence)
+#     covers a different period   -> ranks last    (explicit mismatch)
+#
+# The year still contributes to BM25 when a title does contain it, so the
+# year-variant families keep their natural advantage.
+_YEAR = re.compile(r"^(?:19|20)\d{2}$")
+
+
+def _years_last(lexemes: list[str]) -> tuple[list[str], list[int]]:
+    """Move year lexemes to the end of the relaxation order.
+
+    Relaxation drops from the END of this list, so a year is the FIRST thing
+    given up - but it is still tried. Both halves of that matter:
+
+      TRIED, because 20% of the catalog is year-variant families whose titles
+      differ only by the year ("Ambient Air Quality ... 2007 / 2008 / 2009").
+      There the year is the only discriminator, and requiring it is what makes
+      "so2 chhattisgarh 2013" land on the 2013 edition. Dropping it outright
+      widened "crimes against scheduled castes 2019" from a handful of
+      candidates to 188 and lost the right one.
+
+      GIVEN UP FIRST, because a dataset covering a SPAN states the span, not
+      every year in it, so requiring the year excludes precisely the datasets
+      with the broadest coverage. "Sub Divisional Monthly Rainfall from 1901
+      to 2017" does not contain the token 1950.
+
+    Ordering by document frequency cannot express this: 1950 (df=56) looks
+    rarer, and therefore more informative, than `rainfall` (df=70), so the
+    topic word was dropped and the year kept. A year is never the topic.
+    """
+    topics = [lex for lex in lexemes if not _YEAR.match(lex)]
+    year_lexemes = [lex for lex in lexemes if _YEAR.match(lex)]
+    years = sorted({int(lex) for lex in year_lexemes})
+    # A question that is ONLY a year has no topic to fall back on.
+    if not topics:
+        return lexemes, years
+    return topics + year_lexemes, years
+
+
+def _period_tier(coverage: YearRange | None, years: list[int]) -> int:
+    """2 covers every asked year, 1 says nothing, 0 contradicts."""
+    if not years:
+        return 1
+    if coverage is None:
+        return 1
+    return 2 if all(coverage.covers(y) for y in years) else 0
 
 
 def lexeme_tsquery(lexemes: list[str], operator: str = "&") -> str:
@@ -279,7 +343,8 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
         return SearchResult()
 
     n_docs, avgdl = await _corpus_stats(session)
-    ordered = relaxation_order(dfs)  # rarest first
+    # Years leave the AND filter entirely and become a sort tier. See _YEAR.
+    ordered, years = _years_last(relaxation_order(dfs))  # rarest first, years last
     state_tsquery = _state_tsquery(request.prefer_state)
 
     total_terms = len(ordered)
@@ -287,15 +352,21 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
     # what was asked for.
     floor = min(MIN_TERMS_MATCHED, total_terms)
 
-    async def attempt(level: int, below_floor: bool) -> SearchResult | None:
+    async def fetch_level(level: int) -> tuple[list[Candidate], int]:
         active = ordered[: total_terms - level]
         # `ordered` (every term) is scored; `active` (the surviving ones) is
         # all that is required to match. See _fetch_candidates.
         rows, total = await _fetch_candidates(session, active, ordered, state_tsquery)
         if not rows:
             logger.debug("no matches for %s; relaxing", active)
-            return None
-        candidates = [_build_candidate(r, dfs, n_docs, avgdl, spelling) for r in rows]
+            return [], 0
+        return [_build_candidate(r, dfs, n_docs, avgdl, spelling) for r in rows], total
+
+    def finish(
+        candidates: list[Candidate], level: int, total: int, below_floor: bool
+    ) -> SearchResult:
+        active = ordered[: total_terms - level]
+        tier = {c.resource_id: _period_tier(c.coverage, years) for c in candidates}
         # COVERAGE FIRST, then BM25 within each coverage tier.
         #
         # The AND filter was itself a coverage requirement: match every term
@@ -315,7 +386,9 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
         #
         # It is also the ranking that can be explained: "contains 3 of your
         # 4 words" is something a user can check, and a BM25 float is not.
-        candidates.sort(key=lambda c: (-len(c.matched_terms), -c.score, c.resource_id))
+        candidates.sort(
+            key=lambda c: (-tier[c.resource_id], -len(c.matched_terms), -c.score, c.resource_id)
+        )
         return SearchResult(
             candidates=candidates[: request.limit],
             terms_used=[spelling.get(t, t) for t in active],
@@ -325,26 +398,54 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
             below_floor=below_floor,
         )
 
-    # Drop from the END of `ordered`, i.e. the most common term first, but
-    # never below the coverage floor.
+    # Relax until the caller's list is FULL, not until something matches.
+    #
+    # Stopping at the first level that returns anything made a coincidence
+    # final. "How many community health centres were functioning in
+    # government buildings in 2016" ANDs six terms and matches exactly one
+    # dataset - the wrong one, because the right one says "Govt" where the
+    # question says "government". One row came back, so relaxation never ran,
+    # and the planner was handed a single wrong candidate instead of ten.
+    #
+    # A long AND matching one row is weaker evidence than a short AND matching
+    # fifty: it is as likely to be an accident of vocabulary as an answer.
+    # So levels are merged until there are as many candidates as the caller
+    # asked for. Merging is only safe because coverage is the primary sort
+    # key - a dataset matching every term still ranks above one matching
+    # fewer, so filling the tail of the list cannot disturb its head.
+    #
+    # The threshold is `request.limit` rather than a new constant: returning
+    # fewer candidates than the caller asked for, when more exist, is just
+    # leaving the planner blind.
+    merged: dict[str, Candidate] = {}
+    first_total = 0
+    deepest = 0
     for level in range(total_terms - floor + 1):
-        found = await attempt(level, below_floor=False)
-        if found is not None:
-            return found
+        candidates, total = await fetch_level(level)
+        if candidates:
+            if not merged:
+                first_total = total
+            deepest = level
+            for candidate in candidates:
+                merged.setdefault(candidate.resource_id, candidate)
+        if len(merged) >= request.limit:
+            break
+    if merged:
+        return finish(list(merged.values()), deepest, first_total or len(merged), False)
 
     # Below the floor the surviving term is often noise rather than topic -
     # "...air quality LIKE in Delhi" kept `like` and returned road accidents.
     # Such results are still produced, because FR11 wants the closest
     # datasets listed, but they are marked so no answer is built on them.
     for level in range(total_terms - floor + 1, total_terms):
-        found = await attempt(level, below_floor=True)
-        if found is not None:
+        candidates, total = await fetch_level(level)
+        if candidates:
             logger.info(
                 "only matched %s of %s terms; returning closest matches only",
                 total_terms - level,
                 total_terms,
             )
-            return found
+            return finish(candidates, level, total, True)
 
     # Every term, including the rarest, matches nothing in the catalog.
     return SearchResult(

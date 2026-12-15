@@ -37,6 +37,9 @@ class YearRange:
     def __str__(self) -> str:
         return str(self.start) if self.start == self.end else f"{self.start}–{self.end}"
 
+    def covers(self, year: int) -> bool:
+        return self.start <= year <= self.end
+
 
 def _expand_short_range(first_year: int, suffix: str) -> int | None:
     """Turn ("2022", "23") into 2023, and ("1999", "00") into 2000."""

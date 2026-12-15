@@ -56,6 +56,38 @@ _FILLER = frozenset(
         "is",
         "are",
         "what",
+        # Words that cannot be what a dataset is ABOUT, and that document
+        # frequency actively misjudges.
+        #
+        # df is measured over dataset titles and schemas, so it answers "how
+        # distinctive is this word as a dataset topic". For a preposition it
+        # answers the wrong question: `across` appears in 274 of 162,243
+        # datasets and therefore looks MORE informative than `electricity`
+        # (5,750) or `price` (1,289) - rare not because it is distinctive but
+        # because nobody titles a dataset "across".
+        #
+        # Relaxation drops the commonest term first, so it kept `across` and
+        # threw away the topic: "average electricity price per unit across
+        # states" relaxed to `across & price`, which matched one unrelated
+        # dataset. "modal price across mandis in Maharashtra" ended up on
+        # `modal` alone, below the coverage floor, with the right dataset
+        # sitting at rank 1 of the results that were then discarded.
+        #
+        # Only closed-class words and generic participles are listed. Words
+        # that look like filler but can genuinely be a topic are deliberately
+        # absent - "level" stays, because ground water level is a real subject.
+        "across",
+        "during",
+        "among",
+        "amongst",
+        "between",
+        "within",
+        "throughout",
+        "various",
+        "respectively",
+        "each",
+        "per",
+        "recorded",
     }
 )
 

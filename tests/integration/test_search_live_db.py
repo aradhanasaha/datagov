@@ -11,7 +11,7 @@ regenerated, which teaches nothing.
 
 import pytest
 
-from app.search.service import search
+from app.search.service import MIN_TERMS_MATCHED, search
 from app.search.types import SearchRequest
 
 pytestmark = pytest.mark.integration
@@ -293,3 +293,67 @@ async def test_no_indexed_term_is_unreachable() -> None:
         "terms are indexed but cannot be matched by a query: "
         + ", ".join(f"{r.term}(df={r.df})" for r in unreachable)
     )
+
+
+# --- a year is a period, not a word ----------------------------------------
+
+
+async def test_a_year_inside_a_covered_range_is_not_required_as_a_word() -> None:
+    """"rainfall subdivision 1950" must reach data covering 1901-2017.
+
+    No dataset spanning a range contains every year token inside it, so
+    requiring the year excluded exactly the datasets with the widest coverage.
+    """
+    result = await search(
+        SearchRequest(topic_terms=["rainfall", "subdivision", "1950"], limit=10)
+    )
+    assert result.candidates
+    assert not result.below_floor
+    assert any("1901" in c.title or "2017" in c.title for c in result.candidates)
+
+
+async def test_a_year_is_still_tried_before_it_is_given_up() -> None:
+    """Dropping the year outright is just as wrong.
+
+    20% of the catalog is year-variant families whose titles differ only by
+    the year, so the year must narrow the search when it can.
+    """
+    with_year = await search(SearchRequest(topic_terms=["annual", "rainfall", "2015"]))
+    without = await search(SearchRequest(topic_terms=["annual", "rainfall"]))
+    assert with_year.total_matches <= without.total_matches
+
+
+# --- relax until the list is full, not until something matches -------------
+
+
+async def test_a_short_list_means_relaxation_ran_out_not_that_it_stopped() -> None:
+    """A long AND matching one row is weaker evidence than a short AND
+    matching fifty, so one row must not end the search.
+
+    Six terms ANDed together once matched a single dataset - the wrong one -
+    and because something came back, relaxation never ran and the planner was
+    handed one candidate instead of ten.
+
+    Asserted as a contract rather than a count, because the 126-record
+    fixture genuinely has only one match for some queries: if the list came
+    back short, it must be because relaxation reached the coverage floor,
+    never because it stopped early at the first level that matched.
+    """
+    result = await search(
+        SearchRequest(
+            topic_terms=["community", "health", "centres", "functioning", "buildings"],
+            limit=10,
+        )
+    )
+    assert result.candidates
+    if len(result.candidates) < 10:
+        assert len(result.terms_used) <= MIN_TERMS_MATCHED, (
+            "the list came back short while terms were still being required"
+        )
+
+
+async def test_merging_levels_keeps_full_matches_at_the_head() -> None:
+    """Merging is only safe because coverage is the primary sort key."""
+    result = await search(SearchRequest(topic_terms=["annual", "rainfall"], limit=10))
+    matched = [len(c.matched_terms) for c in result.candidates]
+    assert matched == sorted(matched, reverse=True)
