@@ -212,3 +212,52 @@ async def test_sessions_can_be_attributed_to_a_tester(
     ).scalar_one()
     assert stored == "aradhana"
     assert isinstance(uuid.UUID(str(sid)), uuid.UUID)
+
+
+# --- the review instrument -------------------------------------------------
+
+
+async def test_the_session_list_aggregates_ratings(rollback_session: AsyncSession) -> None:
+    """Without this endpoint the only way to read collected sessions is SQL."""
+    message_id = await _conversation(rollback_session)
+    await record_feedback(message_id, 1, tester="aradhana", session=rollback_session)
+
+    row = (
+        await rollback_session.execute(
+            text(
+                "SELECT s.id, count(*) FILTER (WHERE m.role='assistant') AS turns, "
+                "       count(*) FILTER (WHERE f.rating = 1) AS liked, "
+                "       min(m.content) FILTER (WHERE m.role='user') AS first_question "
+                "FROM sessions s "
+                "LEFT JOIN messages m ON m.session_id = s.id "
+                "LEFT JOIN feedback f ON f.message_id = m.id "
+                "WHERE m.id = :mid OR m.session_id = "
+                "      (SELECT session_id FROM messages WHERE id = :mid) "
+                "GROUP BY s.id"
+            ),
+            {"mid": message_id},
+        )
+    ).one()
+    assert row.turns == 1
+    assert row.liked == 1
+    assert row.first_question == QUESTION
+
+
+async def test_messages_carry_their_rating_for_review(
+    rollback_session: AsyncSession,
+) -> None:
+    """A review page needs the verdict beside the answer it was given on."""
+    message_id = await _conversation(rollback_session)
+    await record_feedback(message_id, -1, tester="aradhana", session=rollback_session)
+
+    row = (
+        await rollback_session.execute(
+            text(
+                "SELECT m.id, m.role, f.rating FROM messages m "
+                "LEFT JOIN feedback f ON f.message_id = m.id WHERE m.id = :mid"
+            ),
+            {"mid": message_id},
+        )
+    ).one()
+    assert row.role == "assistant"
+    assert row.rating == -1

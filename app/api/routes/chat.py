@@ -13,6 +13,7 @@ from app.api.errors import RATE_LIMITED, UNKNOWN_SESSION, ApiError
 from app.api.ratelimit import RedisRateLimiter
 from app.api.schemas import ChatRequest, ChatResponse, to_chat_response
 from app.config import get_settings
+from app.feedback.service import set_session_tester
 from app.orchestrator.history import UnknownSessionError
 from app.orchestrator.service import answer_question
 
@@ -58,6 +59,10 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         turn = await answer_question(payload.message.strip(), session_id=payload.session_id)
     except UnknownSessionError as exc:
         raise ApiError(404, UNKNOWN_SESSION, str(exc)) from exc
+
+    # Attribute the session once a turn has created or confirmed it.
+    if payload.tester:
+        await set_session_tester(turn.session_id, payload.tester.strip())
 
     logger.info(
         "turn complete: type=%s verified=%s rows=%s latency=%sms tokens=%s",

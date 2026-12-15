@@ -16,6 +16,9 @@ from app.orchestrator.types import TurnResult
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1_000)
     session_id: uuid.UUID | None = None
+    # Who is running this session. Recorded on the session itself, not just
+    # on individual ratings, so a whole conversation can be attributed.
+    tester: str | None = Field(default=None, max_length=100)
 
 
 class DataTable(BaseModel):
@@ -69,6 +72,27 @@ class MessageOut(BaseModel):
     content: str
     resource_id: str | None = None
     prompt_version: str | None = None
+    # Review needs the verdict beside the answer it was given on.
+    rating: int | None = None
+    created_at: str | None = None
+
+
+class SessionSummary(BaseModel):
+    """One row of the review list."""
+
+    id: uuid.UUID
+    tester: str | None = None
+    created_at: str
+    last_active_at: str
+    turns: int = 0
+    rated: int = 0
+    liked: int = 0
+    disliked: int = 0
+    first_question: str | None = None
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionSummary] = Field(default_factory=list)
 
 
 class SessionMessagesResponse(BaseModel):

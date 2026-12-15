@@ -147,3 +147,13 @@ async def index() -> FileResponse:
     with the PRD's same-origin CORS policy.
     """
     return FileResponse(WEB_DIR / "index.html", media_type="text/html")
+
+
+@app.get("/sessions", include_in_schema=False)
+async def sessions_page() -> FileResponse:
+    """Review collected test sessions.
+
+    The instrument the test-session plan depends on: without it, the only way
+    to read what testers asked and how they rated it is SQL.
+    """
+    return FileResponse(WEB_DIR / "sessions.html", media_type="text/html")

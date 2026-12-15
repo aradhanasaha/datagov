@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>test sessions</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-1: #ffffff; --page: #f9f9f9;
+    --text-primary: #191919; --text-secondary: #666666;
+    --series-1: #257de0; --grid: #e7e7e7; --axis: #c2c2c2;
+    --border: rgba(11,11,11,0.10);
+    --good: #0aac23; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --surface-1: #191919; --page: #0b0b0b;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --series-1: #338ced; --grid: #303030; --axis: #474747;
+      --border: rgba(255,255,255,0.10);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-1: #191919; --page: #0b0b0b;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --series-1: #338ced; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--page); color: var(--text-primary);
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 12px 16px; background: var(--surface-1);
+    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+  header .spacer { flex: 1; }
+  a { color: var(--series-1); }
+  main { max-width: 900px; margin: 0 auto; padding: 16px; }
+  input, button {
+    font: inherit; color: inherit; background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+  }
+  button { cursor: pointer; }
+  .muted { color: var(--text-secondary); }
+  .small { font-size: 13px; }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+  .tile {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 16px; min-width: 112px;
+  }
+  .tile .v { font-size: 26px; font-weight: 600; line-height: 1.15; }
+  .tile .k { font-size: 12.5px; color: var(--text-secondary); }
+
+  table { border-collapse: collapse; width: 100%; background: var(--surface-1);
+          border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--grid); }
+  th { font-size: 12.5px; color: var(--text-secondary); font-weight: 600; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: color-mix(in oklab, var(--series-1) 7%, transparent); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .up { color: var(--good); } .down { color: var(--critical); }
+
+  .turn { margin-bottom: 14px; }
+  .q { font-weight: 600; padding-left: 10px; border-left: 3px solid var(--series-1); }
+  .a { background: var(--surface-1); border: 1px solid var(--border);
+       border-radius: 12px; padding: 12px 14px; margin-top: 6px; }
+  .verdict { float: right; font-size: 13px; }
+  .empty { padding: 28px; text-align: center; }
+  @media (max-width: 620px) { .hide-sm { display: none; } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>test sessions</h1>
+  <input id="filter" placeholder="filter by tester" autocomplete="off">
+  <span class="spacer"></span>
+  <a href="/" class="small">&larr; back to search</a>
+  <button id="theme" class="small" type="button">theme</button>
+</header>
+
+<main>
+  <div class="stats" id="stats"></div>
+  <div id="view"></div>
+</main>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const when = iso => {
+  if (!iso) return "";
+  const d = new Date(iso), mins = Math.round((Date.now() - d) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return mins + "m ago";
+  if (mins < 1440) return Math.round(mins / 60) + "h ago";
+  return d.toLocaleDateString();
+};
+
+async function loadList() {
+  const tester = $("#filter").value.trim();
+  const url = "/v1/sessions?limit=100" + (tester ? `&tester=${encodeURIComponent(tester)}` : "");
+  const { sessions } = await (await fetch(url)).json();
+
+  const totals = sessions.reduce((a, s) => ({
+    sessions: a.sessions + 1, turns: a.turns + s.turns,
+    liked: a.liked + s.liked, disliked: a.disliked + s.disliked,
+  }), { sessions: 0, turns: 0, liked: 0, disliked: 0 });
+  const rated = totals.liked + totals.disliked;
+
+  $("#stats").innerHTML = [
+    ["sessions", totals.sessions],
+    ["answers", totals.turns],
+    ["rated", rated ? `${rated} (${Math.round(rated / (totals.turns || 1) * 100)}%)` : "0"],
+    ["liked", totals.liked],
+    ["disliked", totals.disliked],
+  ].map(([k, v]) => `<div class="tile"><div class="v tabular">${esc(v)}</div>
+                     <div class="k">${k}</div></div>`).join("");
+
+  if (!sessions.length) {
+    $("#view").innerHTML = `<div class="a empty muted">No sessions yet.
+      <a href="/">Ask something</a> and it will appear here.</div>`;
+    return;
+  }
+
+  $("#view").innerHTML = `<table><thead><tr>
+      <th>first question</th><th class="hide-sm">tester</th>
+      <th class="num">turns</th><th class="num">rated</th>
+      <th class="hide-sm">last active</th></tr></thead><tbody>
+    ${sessions.map(s => `<tr data-id="${esc(s.id)}">
+      <td>${esc(s.first_question || "(no question)")}</td>
+      <td class="hide-sm muted">${esc(s.tester || "—")}</td>
+      <td class="num">${s.turns}</td>
+      <td class="num"><span class="up">${s.liked ? "+" + s.liked : ""}</span>
+          <span class="down">${s.disliked ? " -" + s.disliked : ""}</span>
+          ${!s.liked && !s.disliked ? '<span class="muted">—</span>' : ""}</td>
+      <td class="hide-sm muted small">${esc(when(s.last_active_at))}</td>
+    </tr>`).join("")}</tbody></table>`;
+}
+
+async function loadSession(id) {
+  const { messages } = await (await fetch(`/v1/sessions/${id}/messages`)).json();
+  const turns = [];
+  for (const m of messages) {
+    if (m.role === "user") turns.push({ q: m.content, a: null });
+    else if (turns.length) turns[turns.length - 1].a = m;
+    else turns.push({ q: "(no question recorded)", a: m });
+  }
+  $("#stats").innerHTML = "";
+  $("#view").innerHTML = `
+    <p><button id="back" type="button">&larr; all sessions</button>
+       <span class="muted small">&nbsp;session ${esc(id)}</span></p>
+    ${turns.map(t => `<div class="turn">
+      <div class="q">${esc(t.q)}</div>
+      ${t.a ? `<div class="a">
+        <span class="verdict">${t.a.rating === 1 ? '<span class="up">&#128077; liked</span>'
+          : t.a.rating === -1 ? '<span class="down">&#128078; disliked</span>'
+          : '<span class="muted">not rated</span>'}</span>
+        ${esc(t.a.content)}
+        <div class="small muted" style="margin-top:8px">
+          ${t.a.resource_id ? "dataset " + esc(t.a.resource_id) : "no dataset"}
+          ${t.a.prompt_version ? " · " + esc(t.a.prompt_version) : ""}
+        </div></div>` : ""}
+    </div>`).join("")}`;
+  $("#back").addEventListener("click", loadList);
+}
+
+document.addEventListener("click", e => {
+  const row = e.target.closest("tbody tr[data-id]");
+  if (row) loadSession(row.dataset.id);
+});
+$("#filter").addEventListener("input", () => loadList());
+$("#theme").addEventListener("click", () => {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
+});
+loadList();
+</script>
+</body>
+</html>

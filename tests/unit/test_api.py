@@ -279,3 +279,28 @@ async def test_a_wrong_method_uses_the_same_error_shape(
     response = await client.get("/v1/chat")
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "method_not_allowed"
+
+
+# --- the review page -------------------------------------------------------
+
+
+async def test_the_chat_page_is_served(client: httpx.AsyncClient) -> None:
+    response = await client.get("/")
+    assert response.status_code == 200
+    assert "<!doctype html>" in response.text.lower()
+
+
+async def test_the_session_review_page_is_served(client: httpx.AsyncClient) -> None:
+    response = await client.get("/sessions")
+    assert response.status_code == 200
+    assert "test sessions" in response.text
+
+
+async def test_clarification_options_are_buttons_not_a_list(
+    client: httpx.AsyncClient,
+) -> None:
+    """Printed as text they dead-end a session: the tester must retype the
+    question at exactly the moment we want to see what they would do."""
+    page = (await client.get("/")).text
+    assert "data-option" in page
+    assert 'class="option"' in page
