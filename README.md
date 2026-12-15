@@ -126,20 +126,71 @@ Honest numbers on set A, 20 questions, against the PRD's targets:
 
 | | 30 Nov | now | target |
 |---|---|---|---|
-| expected dataset offered | 45% | **55%** | — |
-| planner then chose it | 20% | **50%** | 80% |
-| plan validity | 45% | **55%** | 95% |
-| filters correct | 60% | **80%** | — |
-| latency p95 | 12.8 s | **5.0 s** | 6 s |
+| expected dataset offered | 45% | **85%** | — |
+| planner then chose it | 20% | **60%** | 80% |
+| plan validity | 45% | **95%** | 95% ✓ |
+| filters correct | 60% | **100%** | — |
+| latency p95 | 12.8 s | **5.5 s** | 6 s ✓ |
 
-**It does not meet its targets yet.** Retrieval is now almost the *only*
-failure: 9 of set A's 10 remaining misses are questions where search never
-offers the right dataset, because relaxation still keeps rare-but-meaningless
-words over real topic words. Once the right dataset is offered, the planner
-picks it 10 times out of 11.
+**Dataset accuracy still misses its target.** Of the eight remaining failures,
+three are ranking — the right dataset is in the candidate pool at rank 11 to
+40, below the ten the planner is shown — and five are questions where the
+planner was shown the right dataset and chose a different one.
 
 Everything in that table was measured by the runner in this repo, and every
 change above was measured before and after.
+
+### What was actually wrong with retrieval
+
+Worth recording, because none of it was what the symptom suggested. Retrieval
+sat at 55% and the failures looked like a ranking problem. Asking a different
+question — not "why did the wrong dataset win?" but "which of the user's words
+does the *right* dataset not contain?" — found four bugs, three of them silent:
+
+**A query asked for words the index does not store.** `_resolve_terms` turns
+"subdivision" into the lexeme `subdivis`, the token actually in `search_vec`.
+Feeding that back through `to_tsquery('english', …)` stemmed it a second time,
+to `subdivi`, which no document holds. Stemming is not idempotent, so the whole
+class of words whose stem still ends in `-s` was unfindable — **38.6% of the
+catalog's 48,283 indexed terms could not be matched by any query at all.** A
+hyphenated lexeme failed differently: `crop-wis` re-parses to a *phrase* query
+demanding three tokens at consecutive positions. Both were silent because
+`term_df` is built from the documents, so IDF kept reporting a healthy
+frequency for words the index could not find. Lexemes now go back verbatim.
+
+**A slash joins words into one token.** Postgres classifies `RSPM/PM10` as a
+file path and emits one lexeme, so neither "rspm" nor "pm10" matches it —
+and 31.2% of the catalog has a slash in its searchable text. `State/UT-wise`
+is one of its commonest title prefixes, so `state` could not match the datasets
+most likely to be about states.
+
+**A year was treated as a word.** "Sub Divisional Monthly Rainfall from 1901 to
+2017" does not contain the token `1950`; it states a range. Requiring the year
+excluded exactly the datasets with the widest coverage. Dropping it outright
+was equally wrong — 20% of the catalog is year-variant families where the year
+is the only discriminator. The year is now tried first and given up first, and
+`YearRange.covers()` ranks datasets that cover the asked year above those
+silent about it, and those above any covering a different period.
+
+**IDF misjudges prepositions.** Document frequency is measured over dataset
+titles, so for `across` it answers the wrong question: 274 of 162,243 datasets,
+rating it *more* informative than `electricity` (5,750) — rare not because it
+is distinctive but because nobody titles a dataset "across". Relaxation drops
+the commonest term first, so "electricity price per unit across states" relaxed
+to `across & price`.
+
+Two things about relaxation changed with them. A relaxed term had stopped being
+*scored* as well as required, so dropping `illiterate` left the one dataset
+about the education background of juveniles indistinguishable from 132 merely
+about juveniles, at rank 126; a relaxed term now stops being **required** but
+keeps being **rewarded**. And relaxation only ran when a level matched
+*nothing*, so one coincidental match on a six-term AND ended the search and
+handed the planner a single wrong candidate; levels now merge until the list is
+full, which is safe only because coverage is the primary sort key.
+
+The test suite was green through all of it. Two tests now assert the invariant
+it could not see — that no term in `term_df` is unreachable — and the second one
+found the hyphen bug on its first run.
 
 ### A set that measures how people actually type
 

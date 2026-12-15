@@ -206,6 +206,39 @@ def _parse_aggregation(raw: dict[str, Any]) -> Aggregation | None:
     )
 
 
+def _resolve_resource_id(raw: Any, candidates: list[Candidate]) -> Candidate | None:
+    """Find the candidate the model meant, repairing a mistyped id.
+
+    A resource id is a 36-character UUID that the model has to copy exactly,
+    and it sometimes drops a character: it returned
+    `9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58` for a dataset whose id ends `...58a`,
+    and the plan was thrown away over one missing letter.
+
+    Repair, not guesswork. The id must still resolve to exactly ONE of the
+    candidates the model was actually shown, so nothing is accepted that was
+    not already on the list - the guarantee that matters is intact. A prefix
+    matching two candidates, or none, is still rejected, and the model can
+    never reach a dataset it was not offered.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    wanted = raw.strip()
+    exact = next((c for c in candidates if c.resource_id == wanted), None)
+    if exact is not None:
+        return exact
+    # A dropped or garbled trailing character leaves a unique prefix.
+    prefixed = [c for c in candidates if c.resource_id.startswith(wanted)]
+    if len(prefixed) == 1:
+        logger.info("repaired truncated resource_id %r -> %r", wanted, prefixed[0].resource_id)
+        return prefixed[0]
+    # Or an extra one, leaving the real id as the prefix of what was returned.
+    contained = [c for c in candidates if wanted.startswith(c.resource_id)]
+    if len(contained) == 1:
+        logger.info("repaired overlong resource_id %r -> %r", wanted, contained[0].resource_id)
+        return contained[0]
+    return None
+
+
 def _coerce_column(name: str, schema: DatasetSchema) -> str:
     """Accept a column written as the whole rendered string.
 
@@ -278,7 +311,7 @@ def plan_from_response(
         return Plan(action=action, **common)
 
     resource_id = data.get("resource_id")
-    chosen = next((c for c in candidates if c.resource_id == resource_id), None)
+    chosen = _resolve_resource_id(resource_id, candidates)
     if chosen is None:
         raise PlannerError(
             f"planner returned resource_id {resource_id!r}, which is not one of the "

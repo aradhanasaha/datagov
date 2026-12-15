@@ -9,6 +9,7 @@ from app.llm.client import LlmResponse, estimate_tokens, load_prompt
 from app.llm.planner import (
     PLAN_SCHEMA,
     PROMPT_VERSION,
+    _resolve_resource_id,
     build_input,
     dry_run,
     plan_from_response,
@@ -370,3 +371,44 @@ def test_a_genuinely_unknown_column_is_still_rejected() -> None:
             CANDIDATES,
             "q",
         )
+
+
+# --- repairing a mistyped resource id --------------------------------------
+
+
+def _id_candidate(resource_id: str) -> Candidate:
+    return Candidate(
+        resource_id=resource_id,
+        title="Passports Issued",
+        org=[],
+        sector=[],
+        fields=[{"id": "_2022", "name": "2022", "type": "double"}],
+        doc_len=10,
+        confirm_count=0,
+        matched_terms=["passports"],
+        bm25=1.0,
+        confirm_boost=0.0,
+        state_boost=0.0,
+    )
+
+
+def test_a_resource_id_missing_its_last_character_is_repaired() -> None:
+    """The model returned a 35-character id for a 36-character UUID."""
+    full = "9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58a"
+    chosen = _resolve_resource_id(full[:-1], [_id_candidate(full)])
+    assert chosen is not None
+    assert chosen.resource_id == full
+
+
+def test_an_ambiguous_prefix_is_still_rejected() -> None:
+    """Repair never reaches a dataset the model was not shown, and never
+    guesses between two it was."""
+    a = "9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58a"
+    b = "9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58b"
+    shown = [_id_candidate(a), _id_candidate(b)]
+    assert _resolve_resource_id("9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58", shown) is None
+
+
+def test_an_id_that_was_never_shown_is_rejected() -> None:
+    shown = [_id_candidate("9a5b8b0d-fcef-47ae-b9d1-a84a3b8cf58a")]
+    assert _resolve_resource_id("not-a-real-id", shown) is None
