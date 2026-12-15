@@ -1,128 +1,222 @@
 # datagov-chat
 
-Plain-language search over [data.gov.in](https://data.gov.in) datasets.
+Plain-language questions about Indian public data, answered from
+[data.gov.in](https://data.gov.in) with the source cited and the working shown.
 
-See `PRD data.gov.in Conversational Search v1 (Monolith).md` for the full product spec.
+```
+"What is the average mandi price in Maharashtra?"
 
-## Where this is
+  The average mandi price in Maharashtra is 3,084.99.
+  Computed from all 269 rows.
+  Source: Current Daily Price of Various Commodities from Various Markets (Mandi)
+```
 
-**Step 1 (built): catalog sync.** Pages data.gov.in's catalog listing endpoint
-into Postgres and computes the statistics BM25 needs.
+The catalog holds **162,243 datasets**. Finding the right one is the hard part,
+and this project is mostly about how that is done.
 
-**Step 2 (not built): retrieval.** `search(query) -> [candidate]`, the
-query-term coverage gate, BM25 scoring, the confirmation boost, the
-`/resource/{id}` fetch client, and the CLI that lists candidates and downloads
-a selection.
+---
 
-## How discovery works
+## The idea: deterministic first, LLM only for language
 
-No LLM is involved in finding datasets. Retrieval is two-stage:
+Most "chat with your data" systems hand the whole problem to a model. This one
+gives the model exactly two jobs — both of them language jobs — and does
+everything else in code that can be tested, measured and explained.
 
-1. **Candidate generation** — Postgres `tsvector` + GIN index over
-   `datasets.search_vec`, ORing the query terms and capping the result set.
-2. **Scoring** — BM25 computed over just those candidates, using global
-   document frequencies from `term_df`.
+```
+question
+   │
+   ├─ 1. SEARCH      BM25 over a local Postgres index          no model
+   ├─ 2. PLAN        choose a dataset, bind real columns       LLM call 1
+   ├─ 3. FETCH       data.gov.in, schema-validated first       no model
+   ├─ 4. COMPUTE     pandas: sum / mean / min / max / count    no model
+   └─ 5. ANSWER      write prose from the computed result      LLM call 2
+```
 
-The split needs `term_df` because **BM25's IDF is corpus-wide**: a term that
-looks common inside 200 matched rows may be rare across all 162k, so correct
-scores cannot be derived from a candidate subset alone.
+**The model never sees a data row and never does arithmetic.** It picks a
+dataset from candidates it is shown, and it turns a computed table into a
+sentence. Everything between is deterministic.
 
-User confirmations (a person picking a dataset from the candidate list) are
-logged to `confirmations` and counted on `datasets.confirm_count`. They act
-**only as a ranking boost**, never as a routing decision.
+### Why that is not just a preference
 
-## Schema
+Three things fall out of it that a model-driven pipeline cannot easily have:
 
-| Table | Purpose |
-| --- | --- |
-| `datasets` | The catalog. `search_vec` and `doc_len` are Postgres GENERATED columns derived from `search_doc`, so they cannot go stale. |
-| `term_df` | Global document frequency per lexeme, rebuilt from `ts_stat()` after each sync. |
-| `corpus_stats` | Single row: `n_docs` and `avgdl`. |
-| `confirmations` | Append-only log of user picks. Nothing reads it on the request path. |
+**Nothing the model proposes reaches the outside world unchecked.** Every plan
+passes the same validators that guard the hand-written paths — the resource id
+must be one it was shown, every filter column must exist in the dataset's real
+schema, and an aggregation must suit the column's type. A hallucinated column
+is rejected before a request is made. This fires in practice: the planner has
+returned `Modal_x0020_Price` and `actual_generation (ACTUAL GENERATION)
+[double]` where a column id was required, and both were caught.
 
-`search_doc` concatenates title, description, organisation names, org type,
-sectors and **field names**. Field names are included because the catalog API
-returns each dataset's full schema for free, and a name like
-`Pre-monsoon Water Level (m)` gives BM25 vocabulary the title alone lacks.
+**Every number can be traced.** Figures are rounded to two decimals **in code**
+before the prompt is built, so the model copies a value rather than producing
+one. Then every number in the finished prose is checked against the computed
+result; if one cannot be accounted for, the prose is **discarded** and a
+templated summary takes its place. Not a warning — an answer that shows a
+fabricated number alongside a caveat still shows the number.
 
-The text-search configuration (`simple`, i.e. no stemming) is baked into the
-generated columns, so changing it requires a migration — which also guarantees
-query-time `to_tsquery()` uses the same analyser.
+**Partial data says so.** Unusable values are excluded and reported, per group
+as well as in total, because a mean over 23 of 29 states is a different claim
+from a mean over 29 and the faithfulness check cannot tell them apart.
 
-## Setup
+### Retrieval, concretely
 
-Requires Python 3.12 and Docker.
+Candidate generation is an **AND** over a GIN-indexed `tsvector`, not an OR.
+Measured on the full catalog:
+
+```
+'rainfall | district'   Seq Scan,          81,292 rows,   1,304 ms
+'rainfall & district'   Bitmap Index Scan,     15 rows,       9.6 ms
+```
+
+When too little matches, terms are dropped **least-informative first**, using
+document frequencies the sync precomputes. There is a floor: at least two
+matched terms, whatever the question's length. Below it the system returns
+"no dataset fits" with the closest matches and **spends nothing** — no LLM call
+is made at all.
+
+That floor exists because one term is not enough signal. `compare` appears in
+1 of 162,243 datasets, so relaxing to a single term once made
+*"how does that compare with Karnataka?"* retrieve a health-indicators dataset
+that happened to contain the word.
+
+Ranking is BM25 computed in Python over the candidate set, using **global**
+document frequencies from a `term_df` table — IDF is corpus-wide and cannot be
+derived from a subset. A human confirmation adds a logarithmic boost that can
+nudge the order but never swamp relevance.
+
+---
+
+## The eval set builds itself from real sessions
+
+The second idea. Measuring a retrieval system needs questions with known-correct
+answers, and both usual ways of getting them are flawed:
+
+- **Questions written from datasets** echo the dataset's own vocabulary. They
+  measure regression, not capability. That is `evals/questions_set_a.yaml`, and
+  the file says so in its header.
+- **Questions written by hand** are slow and are still one person's guess at
+  what people ask.
+
+So the real eval set is **harvested, not authored**. A rating already contains
+everything a ground-truth label needs:
+
+```
+thumbs UP   on an answer  =  this question SHOULD reach that dataset
+thumbs DOWN on an answer  =  this question should NOT reach that dataset
+```
 
 ```bash
-py -3.12 -m venv .venv
-.venv/Scripts/python.exe -m pip install -r requirements.txt   # Windows
-# source .venv/bin/activate && pip install -r requirements.txt  # macOS/Linux
-
-cp .env.example .env        # DATAGOV_API_KEY is only needed for step 2
-docker compose up -d        # Postgres on host port 5433
-.venv/Scripts/python.exe -m alembic upgrade head
+python -m evals.from_sessions          # ratings  -> evals/questions_set_b.yaml
+python -m evals.run_eval --stage plan  # run it, write a timestamped result
+python -m evals.run_eval --compare evals/results/<earlier>.json
 ```
 
-## Syncing the catalog
+Negatives are the part no dataset-derived set can produce at all: a person saw
+the answer and said it was wrong. Every session makes the measurement sharper,
+and `/sessions` is where you read what people actually asked.
+
+The runner reports **retrieval and planning separately**, because a single
+accuracy number cannot say whether search failed to offer the right dataset or
+the planner was shown it and chose otherwise — and those have different fixes.
+
+### Where it actually stands
+
+Honest numbers on set A, 20 questions, against the PRD's targets:
+
+| | 30 Nov | now | target |
+|---|---|---|---|
+| expected dataset offered | 45% | **55%** | — |
+| planner then chose it | 20% | **35%** | 80% |
+| plan validity | 45% | 50% | 95% |
+| filters correct | 60% | **75%** | — |
+| latency p95 | 12.8 s | **6.1 s** | 6 s |
+
+**It does not meet its targets yet.** Retrieval is the dominant failure: most
+remaining misses are questions where search never offers the right dataset,
+because relaxation still keeps rare-but-meaningless words over real topic
+words. The planner also hedges — it asks to clarify more often than it should,
+especially on terse questions.
+
+Everything in that table was measured by the runner in this repo, and every
+change above was measured before and after.
+
+---
+
+## Running it
 
 ```bash
-# Bounded smoke run
-.venv/Scripts/python.exe -m scripts.sync_catalog --limit 2000
-
-# Full catalog (~162k resources, ~163 requests)
-.venv/Scripts/python.exe -m scripts.sync_catalog
+cp .env.example .env     # add DATAGOV_API_KEY and OPENAI_API_KEY
+docker compose up -d     # app + Postgres + Redis
+docker compose exec app python -m alembic upgrade head
+docker compose exec app python -m scripts.sync_catalog   # ~13 min, 162k rows
 ```
 
-The sync needs no API key. It pages `GET /lists` with `filters[active]=1` and
-`notfilters[source]=visualize.data.gov.in`, upserts on `resource_id`, then
-rebuilds `term_df` and `corpus_stats` from the whole catalog.
+Then:
 
-## Checks
+| | |
+|---|---|
+| `http://localhost:8000` | ask questions, rate answers |
+| `http://localhost:8000/sessions` | review collected test sessions |
+| `http://localhost:8000/docs` | the API |
+
+Without Docker: Python 3.12, `pip install -r requirements.txt`,
+`uvicorn app.main:app`.
+
+### Command line
 
 ```bash
-.venv/Scripts/python.exe -m pytest              # everything
-.venv/Scripts/python.exe -m pytest tests/unit   # no database needed
-.venv/Scripts/python.exe -m ruff check .
-.venv/Scripts/python.exe -m mypy app scripts
+python -m scripts.sync_catalog [--limit N]    # build the catalog
+python -m scripts.search_catalog annual rainfall --state "West Bengal"
+python -m scripts.fetch_dataset mandi price --pick 1 --filter state=Punjab
+python -m scripts.ask                          # interactive, follow-ups keep context
 ```
 
-### The test database
+### Checks
 
-Integration tests never touch the real catalog. They run against a separate
-`datagov_test` database in the same Postgres container, which is created,
-migrated and seeded automatically on first use from
-`tests/fixtures/catalog.json` - 126 real data.gov.in records covering the
-topics the tests exercise. A fresh checkout can therefore run them without
-first spending twenty minutes syncing 162k rows.
-
-Writes additionally go through a `rollback_session` fixture, so even the test
-database is unchanged after a run.
-
-Why this matters: an earlier version wrote test confirmations into the real
-`confirmations` log and inflated a real `confirm_count`, which is ranking data.
-If a counter ever looks wrong, it can be rebuilt from the log:
-
-```sql
-UPDATE datasets d SET confirm_count =
-  (SELECT count(*) FROM confirmations c WHERE c.resource_id = d.resource_id);
+```bash
+pytest                    # 365 tests; integration ones use a separate seeded database
+ruff check . && mypy app scripts evals
 ```
 
-## Notes on the data.gov.in API
+---
 
-Verified against the live endpoint, 2026-11-16 to 2026-11-18:
+## Layout
 
-- `GET https://api.data.gov.in/lists` reports ~162k active resources and works
-  **without** an API key. `GET /resource/{resource_id}` does require one.
-- **There is no free-text search.** A `q=` parameter is silently ignored.
-  `filters[title]=<terms>` matches whole tokens, case-insensitively, with no
-  stemming, and ORs multiple terms — so adding words widens the result set
-  rather than narrowing it. Useful as a recall generator, not as a search.
-- `filters[sector]=<name>` works, so whole sectors can be pulled.
-- **Set a User-Agent.** data.gov.in stalls requests carrying httpx's default
-  `python-httpx/...` UA until they time out; any other value answers in under a
-  second. `build_http_client()` handles this — use it instead of constructing
-  `httpx.AsyncClient` directly.
-- The catalog contains user-uploaded junk (e.g. titles like
-  `Nimish_58-mydata-1480482173`). No junk filters are applied yet beyond
-  `active` and the `notfilters[source]` exclusion; the intent is to load the
-  full catalog first and derive filters from what is actually there.
+| | |
+|---|---|
+| `app/catalog/` | sync 162k datasets, build the search document, compute `term_df` |
+| `app/search/` | BM25, AND candidate generation, relaxation, confirmations |
+| `app/ogd_client/` | fetch rows; validate filter columns **and values** first |
+| `app/compute/` | five aggregations that report their own coverage |
+| `app/llm/` | planner, answerer, faithfulness check, versioned prompts |
+| `app/orchestrator/` | one turn across all five stages, sessions, history |
+| `app/api/`, `app/web/` | FastAPI routes and the chat and review pages |
+| `evals/` | question sets, the runner, the session harvester |
+
+---
+
+## Notes for anyone reading the code
+
+A few decisions that are deliberate and would otherwise look odd:
+
+- **`messages.resource_id` has no foreign key** to `datasets`. History is
+  permanent; the catalog is a rebuildable cache that gets re-synced and loses
+  rows. A cascade would delete conversations because a dataset was withdrawn.
+- **`search_vec` and `doc_len` are Postgres GENERATED columns**, so they cannot
+  drift from `search_doc`. The text config is baked into them, which is why
+  changing it takes a migration.
+- **`document_id` and `resource_uuid` are stripped from the search text** but
+  kept in `fields`. data.gov.in adds them to ~98% of datasets; left in, the
+  word "document" appeared in 98% of the corpus and a query containing it
+  turned an index lookup into a full table scan.
+- **A rejected plan is not retried** and a hopeless question costs no LLM call.
+  Both are budget decisions, and both are switchable.
+- **Redis is never required.** Every cache operation returns a miss on failure;
+  the rate limiter falls back to an in-process window.
+
+## Not built
+
+Streaming (FR15), authentication beyond a tester name, and deployment to AWS.
+The PRD's vector search (FR2) was deliberately replaced by BM25 — the whole
+deterministic-first premise of the project.

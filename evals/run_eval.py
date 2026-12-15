@@ -57,6 +57,10 @@ class Outcome:
     id: str
     question: str
     expected_resource_id: str
+    # Set only for harvested negatives: a real person said this answer was
+    # wrong, so reaching this dataset again is a failure.
+    rejected_resource_id: str | None = None
+    avoided_rejected: bool = False
     # Did search surface the right dataset at all?
     retrieval_hit: bool = False
     retrieval_rank: int | None = None
@@ -97,8 +101,14 @@ def _filters_match(expected: dict[str, str], actual: dict[str, str]) -> bool:
 
 
 async def run_one(q: dict[str, Any], stage: str) -> Outcome:
-    expected = str(q["expect_resource_id"])
-    out = Outcome(id=str(q["id"]), question=str(q["question"]), expected_resource_id=expected)
+    expected = str(q.get("expect_resource_id") or "")
+    rejected = q.get("reject_resource_id")
+    out = Outcome(
+        id=str(q["id"]),
+        question=str(q["question"]),
+        expected_resource_id=expected,
+        rejected_resource_id=str(rejected) if rejected else None,
+    )
     started = time.monotonic()
 
     try:
@@ -126,7 +136,11 @@ async def run_one(q: dict[str, Any], stage: str) -> Outcome:
         out.planned_resource_id = plan.resource_id
         out.tokens_in += plan.usage.input_tokens
         out.tokens_out += plan.usage.output_tokens
-        out.dataset_correct = plan.resource_id == expected
+        out.dataset_correct = bool(expected) and plan.resource_id == expected
+        if out.rejected_resource_id:
+            # Avoiding the rejected dataset IS the pass condition here.
+            out.avoided_rejected = plan.resource_id != out.rejected_resource_id
+            out.dataset_correct = out.avoided_rejected
         out.filters = dict(plan.filters)
         out.filters_correct = _filters_match(q.get("expect_filters") or {}, plan.filters)
         if plan.aggregation:
@@ -194,6 +208,13 @@ def summarise(outcomes: list[Outcome], stage: str) -> dict[str, Any]:
         "tokens_out": sum(o.tokens_out for o in outcomes),
         "tokens_per_question": round(sum(o.tokens_in + o.tokens_out for o in outcomes) / n),
     }
+    negatives = [o for o in outcomes if o.rejected_resource_id]
+    if negatives:
+        summary["negatives"] = len(negatives)
+        summary["avoided_rejected"] = round(
+            sum(1 for o in negatives if o.avoided_rejected) / len(negatives), 3
+        )
+
     if answered:
         summary["faithfulness"] = round(
             sum(1 for o in answered if o.answer_verified) / len(answered), 3
@@ -229,6 +250,12 @@ def report(summary: dict[str, Any], outcomes: list[Outcome]) -> None:
         ("errored", "errors"),
     ]:
         print(f"    {label:28} {summary[key]:.0%}")
+
+    if "avoided_rejected" in summary:
+        # Ground truth no dataset-derived set can produce: a real person saw
+        # this answer and said it was wrong.
+        print(f"\n  HARVESTED NEGATIVES ({summary['negatives']})")
+        print(f"    avoided the rejected dataset  {summary['avoided_rejected']:.0%}")
 
     if "faithfulness" in summary:
         print(f"\n  ANSWERS\n    faithfulness pass          {summary['faithfulness']:.0%}")

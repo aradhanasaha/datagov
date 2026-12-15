@@ -1,4 +1,25 @@
 services:
+  app:
+    build: .
+    container_name: datagov-app
+    ports:
+      - "8000:8000"
+    environment:
+      # Inside the compose network the services are reachable by name on
+      # their real ports, not the host-mapped ones.
+      DATABASE_URL: postgresql+asyncpg://datagov:datagov@postgres:5432/datagov
+      TEST_DATABASE_URL: postgresql+asyncpg://datagov:datagov@postgres:5432/datagov_test
+      REDIS_URL: redis://redis:6379/0
+      DATAGOV_API_KEY: ${DATAGOV_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-5.4-nano}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   postgres:
     image: postgres:16
     container_name: datagov-postgres

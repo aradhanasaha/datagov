@@ -1,0 +1,14 @@
+.venv/
+.git/
+.github/
+.vibe-wise/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+tests/
+evals/results/
+.env
+*.md
+!README.md
