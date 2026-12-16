@@ -70,6 +70,20 @@ class PlanOut(BaseModel):
     filters: dict[str, str] = Field(default_factory=dict)
 
 
+class RewriteOut(BaseModel):
+    """Present only when the COL substituted the words that were searched.
+
+    An answer built on different words than the ones asked is a different
+    answer, so the substitution is surfaced rather than hidden. `asked` is
+    what the question reduced to; `used` is what the catalog was searched
+    with after deterministic retrieval found nothing usable.
+    """
+
+    asked: list[str] = Field(default_factory=list)
+    used: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+
+
 class ChatResponse(BaseModel):
     session_id: uuid.UUID
     message_id: int | None = None
@@ -78,6 +92,7 @@ class ChatResponse(BaseModel):
     data: DataTable | None = None
     sources: list[SourceOut] = Field(default_factory=list)
     plan: PlanOut | None = None
+    rewrite: RewriteOut | None = None
     clarification: ClarificationOut | None = None
     coverage: str = ""
     figures: list[FigureOut] = Field(default_factory=list)
@@ -279,6 +294,15 @@ def to_chat_response(turn: TurnResult) -> ChatResponse:
             SourceOut(resource_id=s.resource_id, title=s.title, url=s.url) for s in turn.sources
         ],
         plan=to_plan(turn),
+        rewrite=(
+            RewriteOut(
+                asked=list(turn.rewrite.asked),
+                used=list(turn.rewrite.used),
+                reasoning=turn.rewrite.reasoning,
+            )
+            if turn.rewrite
+            else None
+        ),
         clarification=(
             ClarificationOut(
                 question=turn.clarification.question, options=turn.clarification.options

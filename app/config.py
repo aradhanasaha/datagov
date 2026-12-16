@@ -73,6 +73,28 @@ class Settings(BaseSettings):
     # Both default OFF: each doubles the spend per turn.
     planner_retry_on_invalid: bool = False
 
+    # --- the chat orchestration layer (COL) -------------------------------
+    # One query rewrite when deterministic retrieval failed. OFF by default,
+    # and deliberately so: measured on both eval sets it would fire on 0 of 40
+    # questions at `empty`, because retrieval almost never returns nothing -
+    # it returns one irrelevant dataset and calls that answerable. Its value
+    # is on questions typed by people who do not know the catalog's
+    # vocabulary, and those are not in set A (dataset-derived, so it echoes
+    # the catalog's words) or set T (terse rephrasings of set A).
+    col_enabled: bool = False
+
+    # WHICH VERDICT FIRES IT. "empty" means retrieval genuinely returned
+    # nothing usable. "weak" also fires when terms were given up and almost
+    # nothing matched - which catches 3 more misses but ALSO fires on 8
+    # searches that already found the right dataset, where a rewrite scoring
+    # better on level and coverage would replace a correct result with a
+    # wrong one. See app/search/assess.py for the measurement.
+    col_fire_on: str = "empty"
+
+    # Vocabulary mapping is recall over reasoning: the work is "what would a
+    # government department call this", not multi-step inference.
+    col_reasoning_effort: str = "low"
+
     # --- Redis ------------------------------------------------------------
     # Cache only. The PRD is explicit that the app keeps working without it,
     # so every call degrades to a warning rather than an error.

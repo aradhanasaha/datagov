@@ -16,14 +16,22 @@ every genuine change of subject.
 import logging
 import time
 import uuid
+from dataclasses import dataclass, field
 
 from app.compute.service import compute
 from app.compute.types import InvalidAggregationError
 from app.config import Settings, get_settings
 from app.db.session import session_scope
 from app.llm.answerer import source_url, write_answer
+from app.llm.col import rewrite_query
 from app.llm.planner import plan_query
-from app.llm.types import Plan, PlannerError, PreviousTurn, TokenUsage
+from app.llm.types import (
+    MissingOpenAIKeyError,
+    Plan,
+    PlannerError,
+    PreviousTurn,
+    TokenUsage,
+)
 from app.ogd_client.fetch import fetch_rows
 from app.ogd_client.validate import InvalidColumnError, UnknownDatasetError, load_schema
 from app.orchestrator.history import (
@@ -34,10 +42,11 @@ from app.orchestrator.history import (
     recent_messages,
     save_turn,
 )
-from app.orchestrator.types import Source, TurnResult
+from app.orchestrator.types import QueryRewrite, Source, TurnResult
+from app.search.assess import assess
 from app.search.confirm import _FILLER
 from app.search.service import search
-from app.search.types import Candidate, SearchRequest
+from app.search.types import Candidate, SearchRequest, SearchResult
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +159,106 @@ def search_terms(question: str) -> list[str]:
     return kept or words
 
 
+@dataclass(frozen=True)
+class RewriteAttempt:
+    """What one COL attempt cost, and whether it changed anything.
+
+    `result` is set only when the rewrite BEAT the original search. `usage` is
+    set whenever the model was called, accepted or not - a declined rewrite
+    still spent tokens, and a path that drops them makes the turn
+    under-report what it cost.
+    """
+
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    result: SearchResult | None = None
+    terms: list[str] = field(default_factory=list)
+    original_terms: list[str] = field(default_factory=list)
+    reasoning: str = ""
+
+    @property
+    def accepted(self) -> bool:
+        return self.result is not None
+
+
+def _is_better(new: SearchResult, old: SearchResult) -> bool:
+    """CONSTRAINT 5: the rewrite must win on the deterministic scoreboard.
+
+    "Better" is judged by the scoring that was already there, in order:
+
+      1. Having candidates at all beats having none.
+      2. Clearing the coverage floor beats not clearing it.
+      3. A lower relaxation level beats a higher one - fewer of the asker's
+         words had to be given up.
+
+    Total matches is deliberately NOT a tiebreaker. A rewrite that matches
+    more datasets has usually got broader, not better, and broadening is what
+    a rewrite is most likely to do by accident.
+    """
+    if not new.candidates:
+        return False
+    if not old.candidates:
+        return True
+    if old.below_floor != new.below_floor:
+        return not new.below_floor
+    return new.relaxation_level < old.relaxation_level
+
+
+async def _maybe_rewrite(
+    question: str,
+    terms: list[str],
+    result: SearchResult,
+    settings: Settings,
+) -> RewriteAttempt:
+    """One COL attempt. An empty attempt is the common case, by design.
+
+    `result` comes back unset when the COL is off, when retrieval was good
+    enough, when the model declined, when too few of its words exist in the
+    index, or when the rewritten search did not beat the original. Every one
+    of those leaves deterministic retrieval in charge of the answer - but the
+    ones that reached the model still report their tokens.
+    """
+    if not settings.col_enabled:
+        return RewriteAttempt()
+
+    verdict = assess(result, len(terms))
+    if verdict.verdict != "empty" and not (
+        settings.col_fire_on == "weak" and verdict.verdict == "weak"
+    ):
+        return RewriteAttempt()
+
+    logger.info("col firing on %s: %s", verdict.verdict, "; ".join(verdict.reasons))
+
+    try:
+        async with session_scope() as session:
+            rewrite = await rewrite_query(question, terms, session, settings)
+    except (PlannerError, MissingOpenAIKeyError) as exc:
+        # A failed rewrite must never fail the turn. Deterministic retrieval
+        # already produced something; this was an attempt to improve it. The
+        # tokens are unknowable here, so this is the one path that cannot
+        # report them.
+        logger.warning("col rewrite failed, keeping the original search: %s", exc)
+        return RewriteAttempt()
+
+    spent = RewriteAttempt(usage=rewrite.usage)
+    if rewrite.declined or not rewrite.is_usable:
+        return spent
+
+    retried = await search(
+        SearchRequest(topic_terms=rewrite.terms, limit=settings.planner_max_candidates)
+    )
+    if not _is_better(retried, result):
+        logger.info("col rewrite %s did not beat the original search", rewrite.terms)
+        return spent
+
+    return RewriteAttempt(
+        usage=rewrite.usage,
+        result=retried,
+        terms=rewrite.terms,
+        original_terms=terms,
+        reasoning=rewrite.reasoning,
+    )
+
+
 def _combine(previous: PreviousTurn | None, candidates: list[Candidate]) -> list[Candidate]:
     """Put the previous dataset at the head of the candidate list.
 
@@ -252,6 +361,12 @@ async def answer_question(
     def elapsed() -> int:
         return int((time.monotonic() - started) * 1000)
 
+    # Declared here, before failure() closes over them, so a turn that dies
+    # after a rewrite still reports what the rewrite cost. A token spent and
+    # not counted is the one that makes a budget wrong.
+    col_usage = TokenUsage()
+    shown_rewrite: QueryRewrite | None = None
+
     def failure(message: str, plan: Plan | None = None, usage: TokenUsage | None = None):  # type: ignore[no-untyped-def]
         return TurnResult(
             session_id=session_id,
@@ -259,14 +374,24 @@ async def answer_question(
             question=question,
             error=message,
             plan=plan,
+            rewrite=shown_rewrite,
             latency_ms=elapsed(),
-            usage=usage or TokenUsage(),
+            usage=_total_usage(col_usage, usage or TokenUsage()),
         )
 
     # --- 1. search ---------------------------------------------------------
-    result = await search(
-        SearchRequest(topic_terms=search_terms(question), limit=settings.planner_max_candidates)
-    )
+    terms = search_terms(question)
+    result = await search(SearchRequest(topic_terms=terms, limit=settings.planner_max_candidates))
+
+    # --- 1b. the COL, only on what deterministic search could not answer ----
+    attempt = await _maybe_rewrite(question, terms, result, settings)
+    col_usage = attempt.usage
+    if attempt.result is not None:
+        result = attempt.result
+        shown_rewrite = QueryRewrite(
+            asked=attempt.original_terms, used=attempt.terms, reasoning=attempt.reasoning
+        )
+
     # Nothing cleared the coverage floor, and there is no previous dataset to
     # fall back on: the question cannot be answered from this catalog. Say so
     # with the closest datasets, and spend NOTHING - no planner call is made.
@@ -291,7 +416,9 @@ async def answer_question(
                 f"Matched only {len(result.terms_used)} of "
                 f"{len(result.terms_used) + len(result.terms_dropped)} search terms."
             ),
+            rewrite=shown_rewrite,
             latency_ms=elapsed(),
+            usage=col_usage,
         )
         return await _persist(session_id, question, turn, "")
 
@@ -315,7 +442,8 @@ async def answer_question(
             clarification=plan.clarification,
             plan=plan,
             latency_ms=elapsed(),
-            usage=plan.usage,
+            rewrite=shown_rewrite,
+            usage=_total_usage(col_usage, plan.usage),
         )
         return await _persist(session_id, question, turn, "")
 
@@ -327,7 +455,8 @@ async def answer_question(
             answer="No dataset in the catalog can answer that question.",
             plan=plan,
             latency_ms=elapsed(),
-            usage=plan.usage,
+            rewrite=shown_rewrite,
+            usage=_total_usage(col_usage, plan.usage),
         )
         return await _persist(session_id, question, turn, "")
 
@@ -373,7 +502,8 @@ async def answer_question(
             rows_fetched=fetched.rows_fetched,
             cache_hit=fetched.cache_hit,
             latency_ms=elapsed(),
-            usage=plan.usage,
+            rewrite=shown_rewrite,
+            usage=_total_usage(col_usage, plan.usage),
         )
         return await _persist(session_id, question, turn, schema.title)
 
@@ -416,10 +546,11 @@ async def answer_question(
         coverage=answer.coverage,
         figures=answer.figures,
         plan=plan,
+        rewrite=shown_rewrite,
         answer_verified=answer.is_verified,
         rows_fetched=fetched.rows_fetched,
         cache_hit=fetched.cache_hit,
         latency_ms=elapsed(),
-        usage=_total_usage(plan.usage, answer.usage),
+        usage=_total_usage(col_usage, plan.usage, answer.usage),
     )
     return await _persist(session_id, question, turn, schema.title)

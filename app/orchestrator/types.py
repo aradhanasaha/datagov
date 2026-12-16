@@ -10,7 +10,7 @@ from app.llm.types import Clarification, Plan, PreviousTurn, TokenUsage
 TurnType = Literal["answer", "clarification", "out_of_scope", "error"]
 
 # Re-exported so callers import one module.
-__all__ = ["PreviousTurn", "Source", "TurnResult", "TurnType"]
+__all__ = ["PreviousTurn", "QueryRewrite", "Source", "TurnResult", "TurnType"]
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,20 @@ class Source:
     resource_id: str
     title: str
     url: str
+
+
+@dataclass(frozen=True)
+class QueryRewrite:
+    """A COL rewrite that beat the original search, as the user should see it.
+
+    `asked` is what the person's words resolved to; `used` is what was
+    actually searched. Both travel to the client because the substitution is
+    material: the answer below is about `used`, not about `asked`.
+    """
+
+    asked: list[str] = field(default_factory=list)
+    used: list[str] = field(default_factory=list)
+    reasoning: str = ""
 
 
 @dataclass(frozen=True)
@@ -40,6 +54,12 @@ class TurnResult:
     clarification: Clarification | None = None
 
     plan: Plan | None = None
+    # Set only when the COL rewrote a failed query and the rewrite won. The
+    # person is told their words found nothing and which were used instead:
+    # an answer built on different words than the ones asked is a different
+    # answer, and hiding the substitution is the dishonest version of a
+    # fallback.
+    rewrite: QueryRewrite | None = None
     answer_verified: bool = False
     rows_fetched: int = 0
     cache_hit: bool = False

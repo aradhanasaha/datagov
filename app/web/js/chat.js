@@ -57,6 +57,18 @@ function render(turn) {
          .join("")}</div>`
     : "";
 
+  // The deterministic search found nothing on the words asked, and different
+  // words were searched instead. Shown, not hidden: the answer below is about
+  // the words that were USED, which is a different question from the one
+  // typed, and the person is the only one who can say whether that is fine.
+  const rewrite = turn.rewrite
+    ? `<p class="small swap">
+         <strong>Your words found nothing.</strong>
+         Searched for ${turn.rewrite.used.map((t) => `<code>${esc(t)}</code>`).join(" ")}
+         instead of ${turn.rewrite.asked.map((t) => `<code>${esc(t)}</code>`).join(" ")}.
+       </p>`
+    : "";
+
   const sources = (turn.sources || []).map((s) =>
     `<p class="small source muted">Source:
        <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a></p>`).join("");
@@ -89,6 +101,7 @@ function render(turn) {
     <div class="bubble question">${esc(turn.question)}</div>
     <div class="bubble reply card">
       ${flags.join(" ")}
+      ${rewrite}
       ${turn.answer ? `<p class="answer">${esc(turn.answer)}</p>` : ""}
       ${clarification}
       ${chart}

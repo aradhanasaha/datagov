@@ -222,6 +222,38 @@ async def _resolve_terms(
     return dfs, spelling
 
 
+async def resolve_known_terms(
+    session: AsyncSession, words: list[str]
+) -> tuple[list[str], list[str]]:
+    """Split proposed words into those the catalog indexes and those it does not.
+
+    THE GATE THE COL PASSES THROUGH. A rewrite may only use vocabulary the
+    corpus demonstrably contains, so the model cannot invent a word and have
+    retrieval quietly search for nothing. Resolution runs through the same
+    to_tsvector the documents were indexed with, then checks `term_df`, so
+    "Centres" and "centre" both land on the lexeme the index actually holds.
+
+    Returns (known words, unknown words) in the caller's own spelling, because
+    these are shown to a person: telling them `centr` was unknown would be
+    both true and useless.
+    """
+    cleaned = [w.strip() for w in words if w and w.strip()]
+    if not cleaned:
+        return [], []
+
+    rows = (await session.execute(_LEXEMES_SQL, {"terms": cleaned})).all()
+
+    # A word can produce several lexemes ("air quality" is one string with
+    # two). It counts as known when ANY lexeme it produces is in the index.
+    found: dict[str, bool] = {}
+    for row in rows:
+        found[row.raw] = found.get(row.raw, False) or int(row.df) > 0
+
+    known = [w for w in cleaned if found.get(w)]
+    unknown = [w for w in cleaned if not found.get(w)]
+    return known, unknown
+
+
 async def _corpus_stats(session: AsyncSession) -> tuple[int, float]:
     row = (await session.execute(_STATS_SQL)).one_or_none()
     if row is None:

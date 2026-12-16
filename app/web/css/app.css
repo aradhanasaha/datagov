@@ -489,3 +489,17 @@ form.find input { flex: 1; }
   }
   .similar-inner { position: static; }
 }
+
+/* The COL substituted the words that were searched. Warning-coloured because
+   it changes what the answer is ABOUT, not merely how it was found. */
+.swap {
+  margin: 0 0 12px; padding: 9px 12px;
+  border: var(--line) solid var(--ink); border-radius: 10px;
+  background: var(--warning); color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+.swap code {
+  display: inline-block; padding: 1px 7px; margin: 0 1px;
+  border: 1px solid var(--ink); border-radius: 999px;
+  background: var(--surface-1); font-weight: 600;
+}

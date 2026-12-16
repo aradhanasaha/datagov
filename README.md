@@ -26,11 +26,14 @@ everything else in code that can be tested, measured and explained.
 question
    │
    ├─ 1. SEARCH      BM25 over a local Postgres index          no model
+   │     └─ 1b. COL  rewrite the words, ONLY if search failed  LLM call 0*
    ├─ 2. PLAN        choose a dataset, bind real columns       LLM call 1
    ├─ 3. FETCH       data.gov.in, schema-validated first       no model
    ├─ 4. COMPUTE     pandas: sum / mean / min / max / count    no model
    └─ 5. ANSWER      write prose from the computed result      LLM call 2
 ```
+
+`*` off by default, and never on a search that worked.
 
 **The model never sees a data row and never does arithmetic.** It picks a
 dataset from candidates it is shown, and it turns a computed table into a
@@ -86,6 +89,104 @@ derived from a subset. A human confirmation adds a logarithmic boost that can
 nudge the order but never swamp relevance.
 
 ---
+
+## The fallback layer, and how it is stopped from taking over
+
+Deterministic retrieval has one failure it cannot fix by itself: the asker's
+everyday word is not the catalog's official word. `pollution` is indexed as
+`ambient air quality`; `chcs` as `community health centres`. No amount of
+BM25 tuning bridges that, because the word simply is not in the index.
+
+So there is one LLM call for it — the chat orchestration layer — and it runs
+**only on queries deterministic search could not answer**. Six constraints
+keep it from becoming the thing that decides which dataset wins:
+
+| | constraint | what it prevents |
+|---|---|---|
+| 1 | **It runs second** | a hopeless question costs nothing; the happy path makes no extra call |
+| 2 | **It emits terms, not results** | it cannot rank, pick a resource id or set a filter — the rewritten words go back through the same `search()` |
+| 3 | **Its vocabulary is validated against the index** | it cannot invent words; every term is checked against `term_df` first |
+| 4 | **One attempt, no loop** | cost is bounded at exactly +1 call on the failure path |
+| 5 | **It must win on the deterministic scoreboard** | a rewrite that scores worse on relaxation level and coverage is discarded |
+| 6 | **It says what it substituted** | the answer is about the words that were *used*, and the UI shows both lists |
+
+Constraint 3 is the load-bearing one. The model proposes freely from world
+knowledge, and then every word it proposed is resolved through the same
+`to_tsvector` the documents were indexed with and kept only if the corpus
+actually contains it. The model is not generating a query; it is **mapping
+onto a fixed lexicon of 44,482 terms**. That is the difference between
+assisting retrieval and replacing it.
+
+Constraint 5 is the one that makes it safe to be wrong. "Better" is judged by
+the scoring that was already there — candidates beat none, clearing the
+coverage floor beats not clearing it, a lower relaxation level beats a higher
+one. Total matches is deliberately *not* a tiebreaker, because a rewrite that
+matches more datasets has usually got broader rather than better.
+
+### It is off by default, and the reason is a measurement
+
+Classifying every retrieval miss across both eval sets (40 questions, 9
+misses):
+
+```
+RANKING    6   right dataset retrieved, shown at rank 11-40
+JUNK       3   subject dropped by relaxation
+VOCAB      0   no word the catalog lacks
+```
+
+Zero. The COL's one job does not appear in either eval set — and it cannot,
+because set A was written *from* datasets (so it echoes their vocabulary) and
+set T is terse rephrasings of set A. On those 40 questions the fallback fires
+0 times.
+
+It fires on questions people actually type. From a real session:
+
+```
+"i want to know about delhi pollution data"
+   terms   : want know delhi pollution
+   used    : know            <- 'want' is in 274 datasets, 'pollution' in far more
+   dropped : want pollution delhi
+   top     : Country-wise Number of Participants in the Know India Programme
+```
+
+With the COL on, the same question rewrites to `ambient air quality, so2,
+no2, rspm, delhi`, lands on *Location wise daily Ambient Air Quality of
+Delhi*, and answers from 704 rows. And `what is the price of bitcoin` is
+declined — `rewritable: false`, no second search, 858 input tokens spent
+saying so and reported rather than dropped.
+
+### What it still cannot do
+
+Six of the nine current misses are **ranking** failures: the words already
+match at relaxation level 0 and the right dataset sits at rank 11 to 40,
+below the ten that are shown. A rewrite could only move those by guessing
+words from the target's title, which is the model selecting a dataset under
+another name — exactly what constraint 2 forbids. Those need scoring work,
+not vocabulary work.
+
+And the trigger has a known blind spot. `assess()` is built from relaxation
+level, surviving terms, total matches and the top candidate's matched terms —
+all of which derive from document frequency. Document frequency is also what
+is broken: `want` appears in 274 of 162,243 datasets and `electricity` in
+5,750, so relaxation keeps `want`, drops `electricity`, and then reports that
+it kept the informative word. Two eval questions make the point exactly:
+
+```
+A12  hit=True   n=6 dropped=4 level=4 matches=1 top=6
+A15  hit=False  n=6 dropped=4 level=4 matches=1 top=6
+```
+
+Identical on every signal retrieval produces, opposite outcomes. No threshold
+separates them, which is why the `weak` verdict exists but is not acted on by
+default: it would fire on 8 searches that had already found the right dataset,
+and constraint 5 would then let a broader rewrite replace a correct answer.
+
+The signal that *would* discriminate is co-occurrence support — `AND(want,
+delhi)` matches 0 datasets while `AND(pollut, delhi)` matches 32. It is
+deterministic, it is not document frequency, and it would fix the relaxation
+ordering as well as the detection. That is the next piece of retrieval work,
+and it is a precondition for turning the `weak` trigger on.
+
 
 ## The eval set builds itself from real sessions
 
