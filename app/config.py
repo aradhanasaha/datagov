@@ -4,6 +4,10 @@ from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# What the Responses API accepts for `reasoning.effort`. Kept here so a value
+# that the model would reject fails a test rather than every request.
+REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh"})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -42,8 +46,14 @@ class Settings(BaseSettings):
     # correct. The cost is ~99 -> ~553 output tokens per call.
     #
     # The answerer copies already-rounded figures into prose. It needs none.
+    #
+    # These are MODEL-SPECIFIC vocabulary, which is how `minimal` survived the
+    # swap from gpt-5-nano to gpt-5.4-nano and broke every answer in the app
+    # while the eval reported healthy numbers: `minimal` is not a value the
+    # new model accepts, the planner's `low` is, and `--stage plan` never
+    # calls the answerer. See REASONING_EFFORTS below.
     planner_reasoning_effort: str = "low"
-    answerer_reasoning_effort: str = "minimal"
+    answerer_reasoning_effort: str = "none"
     openai_timeout_seconds: float = 60.0
 
     # The PRD's cap. Estimated from characters, not tokenised, so it is

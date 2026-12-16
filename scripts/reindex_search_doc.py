@@ -43,7 +43,8 @@ async def main() -> int:
 
         print("  rewriting search_doc (search_vec and doc_len regenerate with it)...")
         result = await session.execute(_REWRITE)
-        print(f"    {result.rowcount:,} rows rewritten")
+        rewritten = getattr(result, "rowcount", -1)
+        print(f"    {rewritten:,} rows rewritten")
 
         print("  rebuilding term_df...")
         terms = await _rebuild_term_df(session)

@@ -259,6 +259,11 @@ def report(summary: dict[str, Any], outcomes: list[Outcome]) -> None:
 
     if "faithfulness" in summary:
         print(f"\n  ANSWERS\n    faithfulness pass          {summary['faithfulness']:.0%}")
+    else:
+        # Say what was NOT measured. A plan-stage run makes no answerer call,
+        # and that silence once hid a 400 that broke every answer in the
+        # running app while retrieval and planning reported healthy numbers.
+        print("\n  ANSWERS\n    not measured               --stage plan makes no answerer call")
 
     print(
         f"\n  COST & SPEED\n    latency p50 / p95          "
