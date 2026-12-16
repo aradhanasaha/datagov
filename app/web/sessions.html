@@ -53,7 +53,10 @@
 <body>
 
 <div class="shell">
-  <nav class="rail" aria-label="Sections">
+  <!-- This page is NOT in the rail. It is an instrument for reading what
+       testers rated, not a third thing to be in the middle of, so the rail
+       here only offers the way back into the app. -->
+  <nav class="rail" aria-label="Views">
     <span class="mark" aria-hidden="true">in</span>
 
     <a class="nav" href="/" data-label="Chat" aria-label="Chat">
@@ -69,13 +72,13 @@
       </svg>
     </a>
 
-    <a class="nav" href="/sessions" aria-current="page" data-label="Sessions" aria-label="Sessions">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h10"/>
-      </svg>
-    </a>
-
     <span class="grow"></span>
+
+    <button class="nav" id="theme" type="button" data-label="Theme" aria-label="Switch theme">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/>
+      </svg>
+    </button>
   </nav>
 
   <div class="pane">
@@ -83,7 +86,7 @@
       <h1>Test sessions</h1>
       <input id="filter" placeholder="filter by tester" autocomplete="off">
       <span class="spacer"></span>
-      <button id="theme" class="ghost small" type="button">theme</button>
+      <a class="small sessions-link" href="/">&larr; back to the app</a>
     </div>
 
     <main>

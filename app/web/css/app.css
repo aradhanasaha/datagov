@@ -111,6 +111,10 @@
 
 * { box-sizing: border-box; }
 
+/* `hidden` must beat a display rule, or every element the app hides by
+   attribute has to carry its own [hidden] override. Several already did. */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -142,23 +146,23 @@ body {
 
 /* An icon button in the rail. The label is a tooltip on hover and a real
    accessible name always - an icon alone is not a name. */
-.rail a.nav {
+.rail .nav {
   position: relative;
   display: grid; place-items: center;
-  width: 46px; height: 46px;
+  width: 46px; height: 46px; padding: 0;
   border: var(--line) solid var(--ink); border-radius: 12px;
   background: var(--surface-1); color: var(--text-primary);
   box-shadow: var(--shadow-sm);
-  text-decoration: none;
+  text-decoration: none; cursor: pointer;
   transition: transform .06s, box-shadow .06s;
 }
-.rail a.nav svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.rail a.nav:hover { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--ink); }
-.rail a.nav:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink); }
-.rail a.nav[aria-current="page"] { background: var(--blue); color: #fff; }
+.rail .nav svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rail .nav:hover { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--ink); }
+.rail .nav:active { transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink); }
+.rail .nav[aria-current="page"] { background: var(--blue); color: #fff; }
 .rail .grow { flex: 1; }
 
-.rail a.nav::after {
+.rail .nav::after {
   content: attr(data-label);
   position: absolute; left: 56px; top: 50%; transform: translateY(-50%);
   padding: 4px 9px; white-space: nowrap;
@@ -167,9 +171,15 @@ body {
   opacity: 0; pointer-events: none; transition: opacity .1s;
   z-index: 30;
 }
-.rail a.nav:hover::after { opacity: 1; }
+.rail .nav:hover::after { opacity: 1; }
 
 .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+/* A view is a whole pane that the rail shows or hides. Hiding is display:none
+   via the global [hidden] rule, which KEEPS THE DOM: the chat log and the
+   sandbox's loaded schema are still there, which is the entire reason the
+   views live in one document. */
+.view { min-height: 100vh; }
 
 .topbar {
   position: sticky; top: 0; z-index: 6;
@@ -275,7 +285,7 @@ svg text.value { fill: var(--text-primary); font-variant-numeric: tabular-nums; 
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none; }
-  button, .rail a.nav { transition: none; }
+  button, .rail .nav { transition: none; }
 }
 
 /* ---------- phone ---------- */
@@ -288,7 +298,194 @@ svg text.value { fill: var(--text-primary); font-variant-numeric: tabular-nums; 
     border-right: 0; border-bottom: var(--line) solid var(--ink);
   }
   .rail .mark { margin-bottom: 0; }
-  .rail a.nav::after { top: auto; left: 50%; bottom: -30px; transform: translateX(-50%); }
+  .rail .nav::after { top: auto; left: 50%; bottom: -30px; transform: translateX(-50%); }
   main { padding: 16px; }
   .hero { font-size: 40px; }
+}
+
+/* ---------- the chat view ---------- */
+
+.composer { display: flex; gap: 10px; margin: 0 0 22px; }
+.composer input { flex: 1; }
+.composer button { min-width: 92px; }
+
+.sessions-link { color: var(--text-secondary); font-weight: 600; text-decoration: none; }
+.sessions-link:hover { color: var(--blue); text-decoration: underline; }
+#tester { width: 140px; }
+
+/* Newest turn on top, because a tester reads the answer they just asked for
+   and scrolling down to find it is a tax on every turn. */
+.turn { margin-bottom: 26px; }
+.bubble { border-radius: var(--radius); }
+
+.question {
+  display: inline-block; max-width: 100%;
+  margin-bottom: 12px; padding: 10px 15px;
+  background: var(--blue); color: #fff;
+  border: var(--line) solid var(--ink);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+.reply { position: relative; }
+/* A small green tab so a reply is identifiable before any text is read. */
+.reply::before {
+  content: ""; position: absolute; left: 20px; top: calc(var(--line) * -1 - 7px);
+  width: 34px; height: 9px;
+  background: var(--green);
+  border: var(--line) solid var(--ink);
+  border-radius: 4px 4px 0 0;
+}
+
+.answer { margin: 0 0 12px; font-size: 16px; }
+.coverage { margin-top: 12px; }
+.source a { color: var(--blue); font-weight: 600; }
+.meta { margin: 14px 0 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+
+/* Opens the sandbox on this answer's own computation. A button, not a link:
+   it switches view in place rather than reloading and wiping the log. */
+.inspect {
+  padding: 4px 11px; border-radius: 999px;
+  background: var(--green-soft); box-shadow: none;
+  font-size: 13px; font-weight: 600;
+}
+.inspect:hover:not(:disabled) { background: var(--green); color: #fff; }
+
+.options { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.options .option {
+  border-radius: 999px; padding: 7px 14px; text-align: left;
+  background: var(--blue-soft); font-weight: 600;
+}
+.options .option:hover { background: var(--blue); color: #fff; }
+
+.rate { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
+.rate button { padding: 5px 13px; border-radius: 999px; }
+.rate button[aria-pressed="true"][data-rating="1"]  { background: var(--green); color: #fff; }
+.rate button[aria-pressed="true"][data-rating="-1"] { background: var(--critical); color: #fff; }
+
+/* Empty state: the page should say what it can do before it is asked. */
+.empty { padding: 10px 0 0; }
+.empty h2 { font-size: 26px; font-weight: 800; margin: 0 0 6px; letter-spacing: -.02em; }
+.empty .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.empty .chips button {
+  border-radius: 999px; padding: 7px 14px;
+  background: var(--green-soft); font-weight: 600;
+}
+.empty .chips button:hover { background: var(--green); color: #fff; }
+
+/* ---------- the sandbox view ---------- */
+
+/* Main column plus the candidates panel. The panel is a fixed width because
+   it holds dataset titles, which wrap; a fractional column would let it
+   collapse to nothing on a narrow window. */
+.sandbox-body {
+  flex: 1; min-height: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr) 320px;
+}
+.sandbox-body > main { margin: 0 0 0 auto; }
+
+.similar {
+  border-left: var(--line) solid var(--ink);
+  background: var(--surface-2);
+  padding: 18px 16px;
+}
+/* --topbar-h is measured in views.js: the topbar is sticky, so a panel
+   pinned to the viewport top would slide underneath it. */
+.similar-inner { position: sticky; top: calc(var(--topbar-h, 56px) + 18px); }
+.similar-head {
+  font-size: 13px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .06em; margin: 0 0 12px;
+}
+
+/* Each candidate. The selected one is filled rather than outlined, so which
+   dataset the main column is showing is answerable without reading. */
+.cand {
+  display: block; width: 100%; margin-bottom: 8px;
+  padding: 9px 11px; text-align: left;
+  border-radius: 10px; font-weight: 400; font-size: 13.5px;
+}
+.cand[aria-pressed="true"] {
+  background: var(--blue); color: #fff;
+  transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink);
+}
+.cand .title { font-weight: 700; display: block; }
+.cand .meta { display: block; margin: 2px 0 0; font-size: 12px; color: var(--text-secondary); }
+.cand .score { float: right; margin-left: 8px; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.cand[aria-pressed="true"] .meta,
+.cand[aria-pressed="true"] .score { color: rgba(255,255,255,.82); }
+
+.step { margin-bottom: 26px; }
+.step > h2 {
+  display: flex; align-items: center; gap: 9px;
+  font-size: 13px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .06em; margin: 0 0 12px;
+}
+.step > h2 .n {
+  display: grid; place-items: center;
+  width: 24px; height: 24px;
+  border: var(--line) solid var(--ink); border-radius: 8px;
+  background: var(--green); color: #fff;
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+}
+
+form.find { display: flex; gap: 10px; }
+form.find input { flex: 1; }
+
+/* What the engine actually searched for. Struck-through terms were dropped by
+   relaxation - the honest version of "no results for your exact words". */
+.terms { margin: 0 0 12px; }
+.terms code {
+  display: inline-block; margin: 0 5px 5px 0; padding: 2px 8px;
+  border: var(--line) solid var(--ink); border-radius: 999px;
+  background: var(--blue-soft); font-size: 12px; font-weight: 600;
+}
+.terms code.dropped {
+  background: var(--surface-1);
+  text-decoration: line-through; opacity: .65;
+}
+
+.build { display: grid; gap: 12px; }
+.build .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.build label { font-size: 13px; font-weight: 700; min-width: 72px; }
+.build select, .build input { min-width: 150px; }
+
+.filters { display: grid; gap: 8px; }
+.filters .pair { display: flex; gap: 6px; align-items: center; }
+.filters .pair select { flex: 0 1 190px; }
+.filters .pair input { flex: 1 1 130px; }
+.filters .pair button { padding: 8px 11px; }
+
+.result-meta {
+  display: flex; gap: 14px; flex-wrap: wrap;
+  margin: 0 0 14px; font-size: 13px; color: var(--text-secondary);
+}
+/* An honesty note: the rows computed from were fewer than the rows that
+   exist. It is a warning, so it wears the warning colour. */
+.note {
+  margin: 14px 0 0; padding: 10px 13px;
+  border: var(--line) solid var(--ink); border-radius: 10px;
+  background: var(--warning); color: var(--ink);
+  box-shadow: var(--shadow-sm);
+  font-size: 13px; font-weight: 600;
+}
+
+/* The rows the figure was computed FROM, as opposed to the result table. */
+.inputs { margin: 18px 0 0; padding-top: 16px; border-top: var(--line) dashed var(--axis); }
+.inputs > h3 {
+  font-size: 13px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .06em; margin: 0 0 4px;
+}
+
+/* ---------- phone: the panel stops being a column ---------- */
+
+@media (max-width: 900px) {
+  .sandbox-body { grid-template-columns: minmax(0, 1fr); }
+  .sandbox-body > main { margin: 0 auto; }
+  .similar {
+    border-left: 0; border-top: var(--line) solid var(--ink);
+    /* Sticky inside a stacked panel would pin the candidate list over the
+       result the person scrolled down to read. */
+    position: static;
+  }
+  .similar-inner { position: static; }
 }

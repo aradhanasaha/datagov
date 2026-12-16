@@ -202,7 +202,7 @@ export function renderChart(data, figures) {
 }
 
 /** The table view, which must exist whenever a chart does. */
-export function renderTable(data, { open = false } = {}) {
+export function renderTable(data, { open = false, summary = null } = {}) {
   if (!data || !data.rows || !data.rows.length) return "";
   const isNum = data.columns.map((_, i) =>
     data.rows.every((r) => r[i] === null || typeof r[i] === "number"));
@@ -215,8 +215,10 @@ export function renderTable(data, { open = false } = {}) {
   const note = data.truncated
     ? `<p class="small muted" style="margin:8px 0 0">Showing the first ${data.rows.length} rows.</p>`
     : "";
+  const caption =
+    summary || `${data.rows.length} row${data.rows.length === 1 ? "" : "s"} as a table`;
   return `<details class="tableview"${open ? " open" : ""}>
-    <summary>${data.rows.length} row${data.rows.length === 1 ? "" : "s"} as a table</summary>
+    <summary>${esc(caption)}</summary>
     <div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
     ${note}
   </details>`;

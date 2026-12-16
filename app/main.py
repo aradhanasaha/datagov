@@ -146,11 +146,18 @@ app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
-    """The chat page (FR13).
+    """The app: the chat window and the sandbox, in one document (FR13).
 
-    A single self-contained file - no CDN, no build step. The charts are
-    hand-rolled SVG so the mark specs are exact and the page keeps working
-    with the PRD's same-origin CORS policy.
+    No CDN and no build step - plain ES modules. The charts are hand-rolled
+    SVG so the mark specs are exact and the page keeps working with the PRD's
+    same-origin CORS policy.
+
+    ONE DOCUMENT, TWO VIEWS. The rail shows and hides views; it does not
+    navigate. That is not a stylistic choice: a page load destroys the chat
+    log and the sandbox's loaded schema, so two documents would mean
+    serializing both and rebuilding them on every switch, and stored state
+    can drift from what the server actually said. Nothing is destroyed here,
+    so nothing has to be restored.
     """
     return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
@@ -164,8 +171,12 @@ async def sandbox_page() -> FileResponse:
     honest view of the retrieval and compute layers, and the tool for deciding
     whether a wrong answer came from the planner choosing badly or from the
     computation - which previously meant writing a throwaway script.
+
+    The SAME document as `/`, which opens on the sandbox view because of the
+    path. The URL is kept so the view is still linkable and the back button
+    still has somewhere to go.
     """
-    return FileResponse(WEB_DIR / "sandbox.html", media_type="text/html")
+    return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
 
 @app.get("/sessions", include_in_schema=False)

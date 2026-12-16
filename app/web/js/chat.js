@@ -18,6 +18,7 @@
 
 import { ApiError } from "./api.js";
 import { attachTips, esc, fmt, renderChart, renderTable } from "./charts.js";
+import { inspect as openInSandbox } from "./sandbox.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -71,9 +72,15 @@ function render(turn) {
        </div>`
     : "";
 
-  const sandboxLink = (turn.sources || []).length
-    ? `<a class="small inspect" href="/sandbox?q=${encodeURIComponent(turn.question)}"
-          title="Open the deterministic engine with this question">inspect in sandbox &rarr;</a>`
+  // A BUTTON, not a link. A link reloads the document, which destroys this
+  // log - the very thing the single-document layout exists to prevent. It
+  // carries the whole plan, so the sandbox reproduces THIS computation rather
+  // than merely opening its dataset: without the filters it would fetch a
+  // different set of rows and show a figure the answer never quoted.
+  const inspect = turn.plan
+    ? `<button type="button" class="inspect" data-inspect="${esc(JSON.stringify(turn.plan))}"
+          data-question="${esc(turn.question)}"
+          title="Open this computation in the sandbox">inspect in sandbox &rarr;</button>`
     : "";
 
   const el = document.createElement("article");
@@ -90,7 +97,7 @@ function render(turn) {
       ${sources}
       ${rate}
       <p class="small muted meta">
-        ${turn.latency_ms ? turn.latency_ms.toLocaleString() + " ms" : ""} ${sandboxLink}
+        ${turn.latency_ms ? turn.latency_ms.toLocaleString() + " ms" : ""} ${inspect}
       </p>
     </div>`;
   attachTips(el, els.tip);
@@ -171,6 +178,22 @@ document.addEventListener("click", (event) => {
   if (!option) return;
   els.q.value = option.dataset.option;
   els.ask.requestSubmit();
+});
+
+// Hand this answer's own computation to the sandbox and switch view. The log
+// stays exactly where it is, because nothing unloads.
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".inspect");
+  if (!button) return;
+  const plan = JSON.parse(button.dataset.inspect);
+  openInSandbox({
+    resourceId: plan.resource_id,
+    question: button.dataset.question,
+    op: plan.op,
+    column: plan.column,
+    group_by: plan.group_by,
+    filters: plan.filters,
+  });
 });
 
 // ---------- rating ----------

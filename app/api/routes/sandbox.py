@@ -157,6 +157,13 @@ async def aggregate(resource_id: str, payload: AggregateRequest) -> AggregateRes
 
     elapsed = int((time.monotonic() - started) * 1000)
 
+    # The rows the computation will run on, capped for transport. Attached to
+    # every response including the no-calculation one, where they are also the
+    # result - saying "computed from these rows" there costs nothing and keeps
+    # one shape for the client.
+    input_table = fetched.rows[:MAX_TABLE_ROWS]
+    input_columns = list(input_table[0].keys()) if input_table else schema.column_ids
+
     def envelope(**fields: Any) -> AggregateResponse:
         """Everything true of the request, whatever was computed from it."""
         return AggregateResponse(
@@ -167,19 +174,21 @@ async def aggregate(resource_id: str, payload: AggregateRequest) -> AggregateRes
             cache_hit=fetched.cache_hit,
             rows_fetched=fetched.rows_fetched,
             rows_available=fetched.total_available,
+            input_columns=list(input_columns),
+            input_rows=[[row.get(c) for c in input_columns] for row in input_table],
+            input_truncated=len(fetched.rows) > len(input_table),
             latency_ms=elapsed,
             **fields,
         )
 
     if aggregation is None:
-        # No calculation: the rows themselves are the result.
-        table = fetched.rows[:MAX_TABLE_ROWS]
-        columns = list(table[0].keys()) if table else schema.column_ids
+        # No calculation: the rows themselves are the result, so the result
+        # table and the input table are the same rows.
         return envelope(
             op="none",
-            columns=columns,
-            rows=[[row.get(c) for c in columns] for row in table],
-            truncated=len(fetched.rows) > len(table),
+            columns=list(input_columns),
+            rows=[[row.get(c) for c in input_columns] for row in input_table],
+            truncated=len(fetched.rows) > len(input_table),
             coverage=f"{fetched.rows_fetched:,} of {fetched.total_available:,} rows fetched",
             rows_used=fetched.rows_fetched,
         )

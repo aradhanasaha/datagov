@@ -1,5 +1,6 @@
 """API tests. The orchestrator is mocked, so these spend nothing."""
 
+import re
 import uuid
 from typing import Any
 
@@ -10,8 +11,9 @@ from httpx import ASGITransport
 from app.api.ratelimit import RateLimiter, RedisRateLimiter
 from app.api.routes import chat as chat_route
 from app.api.schemas import to_data_table
+from app.compute.types import Aggregation
 from app.llm.faithfulness import Figure
-from app.llm.types import Clarification
+from app.llm.types import Clarification, Plan
 from app.main import app
 from app.orchestrator.types import Source, TurnResult
 
@@ -315,8 +317,8 @@ async def test_clarification_options_are_buttons_not_a_list(
 @pytest.mark.parametrize(
     ("path", "module"),
     [
-        ("/", "/static/js/chat.js"),
-        ("/sandbox", "/static/js/sandbox.js"),
+        ("/", "/static/js/app.js"),
+        ("/sandbox", "/static/js/app.js"),
         ("/sessions", "/static/js/sessions.js"),
     ],
 )
@@ -332,19 +334,126 @@ async def test_a_page_loads_the_module_that_makes_it_work(
     """
     page = (await client.get(path)).text
     assert f'src="{module}"' in page
-    assert 'src="/static/js/theme.js"' in page
-    for asset in (module, "/static/js/theme.js", "/static/css/app.css"):
+    for asset in (module, "/static/css/app.css"):
         assert (await client.get(asset)).status_code == 200, asset
 
 
-@pytest.mark.parametrize("path", ["/", "/sandbox", "/sessions"])
-async def test_every_page_wears_the_same_shell(client: httpx.AsyncClient, path: str) -> None:
-    """One rail, one current-page marker, on all three pages.
+async def test_every_module_the_entry_point_imports_is_served(
+    client: httpx.AsyncClient,
+) -> None:
+    """A bad import path in app.js breaks the whole app, silently.
 
-    Without the marker a visitor cannot tell which section they are in, and
-    with it on the wrong page they are told the wrong thing.
+    The browser logs it to a console nobody has open and every button stops
+    working. The entry point is the one file where that cannot be caught by
+    noticing one feature is dead.
     """
-    page = (await client.get(path)).text
-    assert 'class="rail"' in page
-    assert page.count('aria-current="page"') == 1
-    assert f'href="{path}" aria-current="page"' in page
+    entry = (await client.get("/static/js/app.js")).text
+    imports = re.findall(r'import\s+"\./([^"]+)"', entry)
+    assert imports, "app.js imports nothing - the app would be inert"
+    for name in imports:
+        assert (await client.get(f"/static/js/{name}")).status_code == 200, name
+
+
+async def test_the_chat_and_the_sandbox_are_one_document(
+    client: httpx.AsyncClient,
+) -> None:
+    """Both views in one document is what makes them stateful.
+
+    Two documents would mean a page load on every switch, which destroys the
+    chat log and the sandbox's loaded schema. If these ever become separate
+    pages again, the state survives only if somebody also wrote the
+    serializing and restoring that this layout exists to avoid - so the two
+    facts are asserted together.
+    """
+    for path in ("/", "/sandbox"):
+        page = (await client.get(path)).text
+        assert 'id="view-chat"' in page, path
+        assert 'id="view-sandbox"' in page, path
+        # The rail switches views; it must not navigate.
+        assert 'data-view="chat"' in page, path
+        assert 'data-view="sandbox"' in page, path
+
+    # The same bytes, so the deep link cannot drift from the app.
+    assert (await client.get("/")).text == (await client.get("/sandbox")).text
+
+
+async def test_the_sessions_page_is_not_in_the_rail(client: httpx.AsyncClient) -> None:
+    """It is an instrument for reading ratings, not a third view.
+
+    It stays reachable - from the chat topbar and by URL - because it is how
+    anyone checks whether a test session was recorded at all.
+    """
+    app_page = (await client.get("/")).text
+    assert 'data-label="Sessions"' not in app_page
+    assert 'href="/sessions"' in app_page
+    assert (await client.get("/sessions")).status_code == 200
+
+
+# --- the handoff a chat answer makes to the sandbox -------------------------
+
+
+def _plan(**overrides: Any) -> Plan:
+    base: dict[str, Any] = {
+        "action": "query",
+        "standalone_question": "average mandi price in Maharashtra",
+        "resource_id": "rid-1",
+        "filters": {"state": "Maharashtra"},
+        "aggregation": Aggregation(op="mean", column="modal_price", group_by=["commodity"]),
+    }
+    base.update(overrides)
+    return Plan(**base)
+
+
+async def test_an_answer_carries_the_computation_that_produced_it(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sandbox needs the FILTERS, not just the dataset.
+
+    Opening the dataset without them fetches a different set of rows, so the
+    figure shown beside them is not the one the answer quoted - which reads as
+    the engine contradicting itself rather than as a missing filter.
+    """
+    _patch_orchestrator(monkeypatch, _turn(plan=_plan()))
+    body = (await client.post("/v1/chat", json={"message": "x"})).json()
+
+    assert body["plan"] == {
+        "resource_id": "rid-1",
+        "op": "mean",
+        "column": "modal_price",
+        "group_by": ["commodity"],
+        "filters": {"state": "Maharashtra"},
+    }
+
+
+async def test_a_turn_that_reached_no_dataset_offers_nothing_to_inspect(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clarification has no resource_id, so there is nothing to open.
+
+    The client hides the inspect button on a null plan; an inspect link that
+    opens an empty sandbox is worse than no link, because it looks like the
+    sandbox failed.
+    """
+    _patch_orchestrator(monkeypatch, _turn(type="clarification", plan=_plan(resource_id=None)))
+    assert (await client.post("/v1/chat", json={"message": "x"})).json()["plan"] is None
+
+
+async def test_a_turn_with_no_plan_at_all_offers_nothing_to_inspect(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out of scope never reached the planner, so there is no plan to carry."""
+    _patch_orchestrator(monkeypatch, _turn(type="out_of_scope", plan=None))
+    assert (await client.post("/v1/chat", json={"message": "x"})).json()["plan"] is None
+
+
+async def test_a_plan_with_no_aggregation_is_still_a_plan(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show me the rows is a real request, and the filters still matter."""
+    _patch_orchestrator(monkeypatch, _turn(plan=_plan(aggregation=None)))
+    plan = (await client.post("/v1/chat", json={"message": "x"})).json()["plan"]
+
+    assert plan["op"] == "none"
+    assert plan["column"] is None
+    assert plan["group_by"] == []
+    assert plan["filters"] == {"state": "Maharashtra"}

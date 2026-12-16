@@ -12,104 +12,57 @@
     if (saved) document.documentElement.setAttribute("data-theme", saved);
   } catch { /* private mode */ }
 </script>
-<style>
-  /* The chat window. Newest turn on top, because a tester reads the answer
-     they just asked for and scrolling down to find it is a tax on every turn. */
-  .composer {
-    display: flex; gap: 10px; margin: 0 0 22px;
-  }
-  .composer input { flex: 1; }
-  .composer button { min-width: 92px; }
-
-  .turn { margin-bottom: 26px; }
-
-  .bubble { border-radius: var(--radius); }
-
-  .question {
-    display: inline-block; max-width: 100%;
-    margin-bottom: 12px; padding: 10px 15px;
-    background: var(--blue); color: #fff;
-    border: var(--line) solid var(--ink);
-    box-shadow: var(--shadow-sm);
-    font-weight: 600;
-  }
-  .reply { position: relative; }
-  /* A small green tab so a reply is identifiable before any text is read. */
-  .reply::before {
-    content: ""; position: absolute; left: 20px; top: calc(var(--line) * -1 - 7px);
-    width: 34px; height: 9px;
-    background: var(--green);
-    border: var(--line) solid var(--ink);
-    border-radius: 4px 4px 0 0;
-  }
-
-  .answer { margin: 0 0 12px; font-size: 16px; }
-  .coverage { margin-top: 12px; }
-  .source a { color: var(--blue); font-weight: 600; }
-  .meta { margin: 14px 0 0; display: flex; gap: 12px; align-items: center; }
-  .inspect { color: var(--text-secondary); text-decoration: none; font-weight: 600; }
-  .inspect:hover { color: var(--blue); }
-
-  .options { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
-  .options .option {
-    border-radius: 999px; padding: 7px 14px; text-align: left;
-    background: var(--blue-soft); font-weight: 600;
-  }
-  .options .option:hover { background: var(--blue); color: #fff; }
-
-  .rate { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 16px; }
-  .rate button { padding: 5px 13px; border-radius: 999px; }
-  .rate button[aria-pressed="true"][data-rating="1"]  { background: var(--green); color: #fff; }
-  .rate button[aria-pressed="true"][data-rating="-1"] { background: var(--critical); color: #fff; }
-
-  /* Empty state: the page should say what it can do before it is asked. */
-  .empty { padding: 10px 0 0; }
-  .empty h2 { font-size: 26px; font-weight: 800; margin: 0 0 6px; letter-spacing: -.02em; }
-  .empty .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-  .empty .chips button {
-    border-radius: 999px; padding: 7px 14px;
-    background: var(--green-soft); font-weight: 600;
-  }
-  .empty .chips button:hover { background: var(--green); color: #fff; }
-  #tester { width: 140px; }
-</style>
 </head>
 <body>
 
+<!--
+  ONE DOCUMENT, TWO VIEWS.
+
+  The rail switches views; it never navigates. A page load would destroy the
+  chat log and the sandbox's loaded schema, so the alternative was serializing
+  both and rebuilding them on every switch - more code, and stored state that
+  can drift from what the server actually said. Here nothing is destroyed, so
+  nothing has to be restored.
+-->
 <div class="shell">
-  <nav class="rail" aria-label="Sections">
+  <nav class="rail" aria-label="Views">
     <span class="mark" aria-hidden="true">in</span>
 
-    <a class="nav" href="/" aria-current="page" data-label="Chat" aria-label="Chat">
+    <button class="nav" type="button" data-view="chat"
+            aria-current="page" data-label="Chat" aria-label="Chat">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/>
       </svg>
-    </a>
+    </button>
 
-    <a class="nav" href="/sandbox" data-label="Sandbox" aria-label="Sandbox">
+    <button class="nav" type="button" data-view="sandbox"
+            data-label="Sandbox" aria-label="Sandbox">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M9 3v6.5L4.2 18A2 2 0 0 0 6 21h12a2 2 0 0 0 1.8-3L15 9.5V3"/>
         <path d="M8 3h8"/><path d="M7 14h10"/>
       </svg>
-    </a>
-
-    <a class="nav" href="/sessions" data-label="Sessions" aria-label="Sessions">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h10"/>
-      </svg>
-    </a>
+    </button>
 
     <span class="grow"></span>
+
+    <!-- Global, so it is not duplicated once per view. -->
+    <button class="nav" id="theme" type="button" data-label="Theme" aria-label="Switch theme">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/>
+      </svg>
+    </button>
   </nav>
 
-  <div class="pane">
+  <!-- ============================ chat ============================ -->
+  <section class="pane view" id="view-chat" aria-label="Chat">
     <div class="topbar">
       <h1>Ask about Indian public data</h1>
       <span class="spacer"></span>
       <label class="small muted" for="tester">tester</label>
       <input id="tester" placeholder="your name" autocomplete="off">
       <span id="session" class="small muted tabular"></span>
-      <button id="theme" class="ghost small" type="button">theme</button>
+      <a class="small sessions-link" href="/sessions"
+         title="Review collected test sessions">sessions</a>
       <button id="newsession" class="ghost small" type="button">new session</button>
     </div>
 
@@ -124,7 +77,7 @@
         <h2>162,243 datasets, one question at a time.</h2>
         <p class="muted">
           Every answer cites its dataset, shows the rows it was computed from, and
-          can be checked in the sandbox. Rate the answers — that is what builds
+          can be opened in the sandbox. Rate the answers — that is what builds
           the eval set.
         </p>
         <div class="chips">
@@ -137,11 +90,62 @@
 
       <div id="log"></div>
     </main>
-  </div>
+  </section>
+
+  <!-- =========================== sandbox =========================== -->
+  <section class="pane view" id="view-sandbox" aria-label="Sandbox" hidden>
+    <div class="topbar">
+      <h1>Sandbox</h1>
+      <span class="spacer"></span>
+      <span class="small muted">the same engine, with the model taken off</span>
+    </div>
+
+    <div class="sandbox-body">
+      <main>
+        <!-- 1 ---------------------------------------------------------- -->
+        <section class="step" id="step-find">
+          <h2><span class="n">1</span>Find a dataset</h2>
+          <form class="find" id="find">
+            <input id="sq" placeholder="rainfall, mandi price, air quality…"
+                   autocomplete="off" aria-label="Search the catalog">
+            <button class="primary" type="submit">Search</button>
+          </form>
+          <p class="small muted" style="margin:10px 0 0">
+            Matches land in the panel on the right, newest search replacing the last.
+          </p>
+          <div id="find-out"></div>
+        </section>
+
+        <!-- 2 ---------------------------------------------------------- -->
+        <section class="step" id="step-build" hidden>
+          <h2><span class="n">2</span>Choose a calculation</h2>
+          <div class="card build" id="build"></div>
+        </section>
+
+        <!-- 3 ---------------------------------------------------------- -->
+        <section class="step" id="step-result" hidden>
+          <h2><span class="n">3</span>Result</h2>
+          <div id="result"></div>
+        </section>
+      </main>
+
+      <!-- The candidates retrieval returned, and the words it used to find
+           them. This is the panel the chat cannot show you: if the right
+           dataset is not in this list, the planner never had a chance. -->
+      <aside class="similar" id="similar" aria-label="Similar datasets">
+        <div class="similar-inner">
+          <h2 class="similar-head">Similar datasets</h2>
+          <div id="similar-body">
+            <p class="small muted">Search, or open a dataset from a chat answer,
+               and the other candidates appear here.</p>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
 </div>
 
 <div class="tip" id="tip" role="status" aria-live="polite"></div>
-<script type="module" src="/static/js/chat.js"></script>
-<script type="module" src="/static/js/theme.js"></script>
+<script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

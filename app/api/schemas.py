@@ -50,6 +50,26 @@ class FigureOut(BaseModel):
     label: str = ""
 
 
+class PlanOut(BaseModel):
+    """The computation an answer was produced by, in the sandbox's own shape.
+
+    Exposed so "inspect in sandbox" can reproduce the answer rather than
+    merely open its dataset. Without the filters the sandbox would fetch a
+    DIFFERENT set of rows, and the figure shown beside them would not be the
+    figure the answer quoted - which is worse than showing nothing, because
+    it looks like a contradiction in the engine.
+
+    It is the plan, not the result: `op` is what was asked of pandas, and
+    whether pandas could do it is recorded in the response's figures.
+    """
+
+    resource_id: str
+    op: str = "none"
+    column: str | None = None
+    group_by: list[str] = Field(default_factory=list)
+    filters: dict[str, str] = Field(default_factory=dict)
+
+
 class ChatResponse(BaseModel):
     session_id: uuid.UUID
     message_id: int | None = None
@@ -57,6 +77,7 @@ class ChatResponse(BaseModel):
     answer: str | None = None
     data: DataTable | None = None
     sources: list[SourceOut] = Field(default_factory=list)
+    plan: PlanOut | None = None
     clarification: ClarificationOut | None = None
     coverage: str = ""
     figures: list[FigureOut] = Field(default_factory=list)
@@ -176,6 +197,15 @@ class AggregateResponse(BaseModel):
     columns: list[str] = Field(default_factory=list)
     rows: list[list[Any]] = Field(default_factory=list)
     truncated: bool = False
+    # The rows the computation RAN ON, as distinct from `rows` above, which is
+    # what it produced. For `sum of production split by state` those differ
+    # completely: the result is one row per state, the input is every row that
+    # survived the filters. Carried in the same response as the figure rather
+    # than fetched separately, so "this number, from these rows" is one claim
+    # that cannot drift - two requests could see two different fetches.
+    input_columns: list[str] = Field(default_factory=list)
+    input_rows: list[list[Any]] = Field(default_factory=list)
+    input_truncated: bool = False
     figures: list[FigureOut] = Field(default_factory=list)
     coverage: str = ""
     rows_fetched: int = 0
@@ -218,6 +248,26 @@ def to_data_table(rows: list[dict[str, Any]], truncated: bool) -> DataTable | No
     )
 
 
+def to_plan(turn: TurnResult) -> PlanOut | None:
+    """The turn's plan, when it had one that reached a dataset.
+
+    A clarification has no resource_id and an out-of-scope turn has no plan at
+    all, so both return None and the client shows no inspect affordance - an
+    inspect link that opens an empty sandbox is worse than no link.
+    """
+    plan = turn.plan
+    if plan is None or not plan.resource_id:
+        return None
+    aggregation = plan.aggregation
+    return PlanOut(
+        resource_id=plan.resource_id,
+        op=aggregation.op if aggregation else "none",
+        column=aggregation.column if aggregation else None,
+        group_by=list(aggregation.group_by) if aggregation else [],
+        filters=dict(plan.filters or {}),
+    )
+
+
 def to_chat_response(turn: TurnResult) -> ChatResponse:
     return ChatResponse(
         session_id=turn.session_id,
@@ -228,6 +278,7 @@ def to_chat_response(turn: TurnResult) -> ChatResponse:
         sources=[
             SourceOut(resource_id=s.resource_id, title=s.title, url=s.url) for s in turn.sources
         ],
+        plan=to_plan(turn),
         clarification=(
             ClarificationOut(
                 question=turn.clarification.question, options=turn.clarification.options
