@@ -37,9 +37,7 @@ _REWRITE = text(
 
 async def main() -> int:
     async with session_scope() as session:
-        before = (
-            await session.execute(text("SELECT count(*) FROM term_df"))
-        ).scalar_one()
+        before = (await session.execute(text("SELECT count(*) FROM term_df"))).scalar_one()
 
         print("  rewriting search_doc (search_vec and doc_len regenerate with it)...")
         result = await session.execute(_REWRITE)

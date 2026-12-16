@@ -5,45 +5,61 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sandbox · data.gov.in</title>
 <link rel="stylesheet" href="/static/css/app.css">
+<script>
+  try {
+    const saved = localStorage.getItem("theme");
+    if (saved) document.documentElement.setAttribute("data-theme", saved);
+  } catch { /* private mode */ }
+</script>
 <style>
   /* Three steps, each revealed once the one before it has an answer. A step
      that cannot be acted on yet is hidden rather than disabled, so the page
      never shows a row of dead controls. */
-  .step { margin-bottom: 20px; }
+  .step { margin-bottom: 26px; }
   .step[hidden] { display: none; }
   .step > h2 {
-    font-size: 13px; font-weight: 600; text-transform: uppercase;
-    letter-spacing: .04em; color: var(--text-secondary);
-    margin: 0 0 10px;
+    display: flex; align-items: center; gap: 9px;
+    font-size: 13px; font-weight: 800; text-transform: uppercase;
+    letter-spacing: .06em; margin: 0 0 12px;
   }
   .step > h2 .n {
-    display: inline-grid; place-items: center;
-    width: 18px; height: 18px; margin-right: 7px;
-    border-radius: 50%; background: var(--surface-2);
-    font-size: 11px; vertical-align: -3px;
+    display: grid; place-items: center;
+    width: 24px; height: 24px;
+    border: var(--line) solid var(--ink); border-radius: 8px;
+    background: var(--green); color: #fff;
+    box-shadow: var(--shadow-sm);
+    font-size: 12px;
   }
 
-  form.find { display: flex; gap: 8px; }
+  form.find { display: flex; gap: 10px; }
   form.find input { flex: 1; }
 
-  .terms { margin: 10px 0 0; }
+  /* What the engine actually searched for. Struck-through terms were dropped
+     by relaxation - the honest version of "no results for your exact words". */
+  .terms { margin: 14px 0 0; }
   .terms code {
-    display: inline-block; margin-right: 6px; padding: 1px 7px;
-    border-radius: 999px; background: var(--surface-2); font-size: 12.5px;
+    display: inline-block; margin: 0 6px 6px 0; padding: 2px 9px;
+    border: var(--line) solid var(--ink); border-radius: 999px;
+    background: var(--blue-soft); font-size: 12.5px; font-weight: 600;
   }
-  .terms code.dropped { text-decoration: line-through; opacity: .6; }
+  .terms code.dropped {
+    background: var(--surface-2);
+    text-decoration: line-through; opacity: .65;
+  }
 
-  .hits { list-style: none; margin: 12px 0 0; padding: 0; }
-  .hits li + li { margin-top: 6px; }
+  .hits { list-style: none; margin: 14px 0 0; padding: 0; }
+  .hits li + li { margin-top: 8px; }
   .hits button {
-    display: block; width: 100%; text-align: left; padding: 10px 12px;
+    display: block; width: 100%; text-align: left;
+    padding: 11px 14px; border-radius: 10px; font-weight: 400;
   }
-  .hits button:hover { border-color: var(--series-1); }
   .hits button[aria-pressed="true"] {
-    border-color: var(--series-1);
-    box-shadow: inset 2px 0 0 var(--series-1);
+    background: var(--blue); color: #fff;
+    transform: translate(2px, 2px); box-shadow: 0 0 0 var(--ink);
   }
-  .hits .title { font-weight: 600; }
+  .hits button[aria-pressed="true"] .meta,
+  .hits button[aria-pressed="true"] .score { color: rgba(255,255,255,.82); }
+  .hits .title { font-weight: 700; }
   .hits .meta { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
   .hits .score {
     float: right; margin-left: 10px;
@@ -53,40 +69,67 @@
 
   .build { display: grid; gap: 12px; }
   .build .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .build label { font-size: 13px; color: var(--text-secondary); min-width: 68px; }
+  .build label { font-size: 13px; font-weight: 700; min-width: 72px; }
   .build select, .build input { min-width: 150px; }
 
-  .filters { display: grid; gap: 6px; }
+  .filters { display: grid; gap: 8px; }
   .filters .pair { display: flex; gap: 6px; align-items: center; }
   .filters .pair select { flex: 0 1 190px; }
   .filters .pair input { flex: 1 1 130px; }
-  .filters .pair button { padding: 6px 10px; }
+  .filters .pair button { padding: 8px 11px; }
 
   .result-meta {
     display: flex; gap: 14px; flex-wrap: wrap;
     margin: 0 0 14px; font-size: 13px; color: var(--text-secondary);
   }
+  /* An honesty note: the rows computed from were fewer than the rows that
+     exist. It is a warning, so it wears the warning colour. */
   .note {
-    margin: 12px 0 0; padding: 9px 11px;
-    border-left: 3px solid var(--warning); border-radius: 0 8px 8px 0;
-    background: rgba(251, 179, 21, 0.10);
-    font-size: 13px;
+    margin: 14px 0 0; padding: 10px 13px;
+    border: var(--line) solid var(--ink); border-radius: 10px;
+    background: var(--warning); color: var(--ink);
+    box-shadow: var(--shadow-sm);
+    font-size: 13px; font-weight: 600;
   }
   .empty { color: var(--text-secondary); padding: 6px 0; }
 </style>
 </head>
 <body>
 
-<header>
-  <h1>data.gov.in</h1>
-  <nav class="tabs">
-    <a href="/">Chat</a>
-    <a href="/sandbox" aria-current="page">Sandbox</a>
-    <a href="/sessions">Sessions</a>
+<div class="shell">
+  <nav class="rail" aria-label="Sections">
+    <span class="mark" aria-hidden="true">in</span>
+
+    <a class="nav" href="/" data-label="Chat" aria-label="Chat">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/>
+      </svg>
+    </a>
+
+    <a class="nav" href="/sandbox" aria-current="page" data-label="Sandbox" aria-label="Sandbox">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 3v6.5L4.2 18A2 2 0 0 0 6 21h12a2 2 0 0 0 1.8-3L15 9.5V3"/>
+        <path d="M8 3h8"/><path d="M7 14h10"/>
+      </svg>
+    </a>
+
+    <a class="nav" href="/sessions" data-label="Sessions" aria-label="Sessions">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h10"/>
+      </svg>
+    </a>
+
+    <span class="grow"></span>
   </nav>
-  <span class="spacer"></span>
-  <span class="small muted">no model involved</span>
-</header>
+
+  <div class="pane">
+    <div class="topbar">
+      <h1>Sandbox</h1>
+      <span class="spacer"></span>
+      <span class="small muted">no model involved</span>
+      <button id="theme" class="ghost small" type="button">theme</button>
+    </div>
+
 
 <main>
   <p class="muted small" style="margin:0 0 18px">
@@ -118,8 +161,11 @@
     <div id="result"></div>
   </section>
 </main>
+  </div>
+</div>
 
 <div class="tip" id="tip" role="status" aria-live="polite"></div>
 <script type="module" src="/static/js/sandbox.js"></script>
+<script type="module" src="/static/js/theme.js"></script>
 </body>
 </html>

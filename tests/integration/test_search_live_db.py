@@ -251,7 +251,7 @@ async def test_a_single_term_query_is_never_below_the_floor() -> None:
 
 
 async def test_a_word_whose_stem_is_itself_stemmable_is_findable() -> None:
-    """"subdivision" -> `subdivis` -> re-stemmed -> `subdivi` -> nothing.
+    """ "subdivision" -> `subdivis` -> re-stemmed -> `subdivi` -> nothing.
 
     The regression in one line. The fixture contains sub-divisional rainfall
     data, so this returning nothing means the query and the index disagree.
@@ -289,9 +289,8 @@ async def test_no_indexed_term_is_unreachable() -> None:
             )
         ).all()
 
-    assert not unreachable, (
-        "terms are indexed but cannot be matched by a query: "
-        + ", ".join(f"{r.term}(df={r.df})" for r in unreachable)
+    assert not unreachable, "terms are indexed but cannot be matched by a query: " + ", ".join(
+        f"{r.term}(df={r.df})" for r in unreachable
     )
 
 
@@ -299,14 +298,12 @@ async def test_no_indexed_term_is_unreachable() -> None:
 
 
 async def test_a_year_inside_a_covered_range_is_not_required_as_a_word() -> None:
-    """"rainfall subdivision 1950" must reach data covering 1901-2017.
+    """ "rainfall subdivision 1950" must reach data covering 1901-2017.
 
     No dataset spanning a range contains every year token inside it, so
     requiring the year excluded exactly the datasets with the widest coverage.
     """
-    result = await search(
-        SearchRequest(topic_terms=["rainfall", "subdivision", "1950"], limit=10)
-    )
+    result = await search(SearchRequest(topic_terms=["rainfall", "subdivision", "1950"], limit=10))
     assert result.candidates
     assert not result.below_floor
     assert any("1901" in c.title or "2017" in c.title for c in result.candidates)
@@ -347,9 +344,9 @@ async def test_a_short_list_means_relaxation_ran_out_not_that_it_stopped() -> No
     )
     assert result.candidates
     if len(result.candidates) < 10:
-        assert len(result.terms_used) <= MIN_TERMS_MATCHED, (
-            "the list came back short while terms were still being required"
-        )
+        assert (
+            len(result.terms_used) <= MIN_TERMS_MATCHED
+        ), "the list came back short while terms were still being required"
 
 
 async def test_merging_levels_keeps_full_matches_at_the_head() -> None:

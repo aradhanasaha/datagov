@@ -293,14 +293,58 @@ async def test_the_chat_page_is_served(client: httpx.AsyncClient) -> None:
 async def test_the_session_review_page_is_served(client: httpx.AsyncClient) -> None:
     response = await client.get("/sessions")
     assert response.status_code == 200
-    assert "test sessions" in response.text
+    assert "test sessions" in response.text.lower()
 
 
 async def test_clarification_options_are_buttons_not_a_list(
     client: httpx.AsyncClient,
 ) -> None:
     """Printed as text they dead-end a session: the tester must retype the
-    question at exactly the moment we want to see what they would do."""
-    page = (await client.get("/")).text
-    assert "data-option" in page
-    assert 'class="option"' in page
+    question at exactly the moment we want to see what they would do.
+
+    The assertion reads the served MODULE, not the page. The chat behaviour
+    moved out of an inline <script> and into /static/js/chat.js; asserting on
+    the page would now pass for a page that loads nothing at all.
+    """
+    module = await client.get("/static/js/chat.js")
+    assert module.status_code == 200
+    assert "data-option" in module.text
+    assert 'class="option"' in module.text
+
+
+@pytest.mark.parametrize(
+    ("path", "module"),
+    [
+        ("/", "/static/js/chat.js"),
+        ("/sandbox", "/static/js/sandbox.js"),
+        ("/sessions", "/static/js/sessions.js"),
+    ],
+)
+async def test_a_page_loads_the_module_that_makes_it_work(
+    client: httpx.AsyncClient, path: str, module: str
+) -> None:
+    """A page whose behaviour lives in a module is inert without it.
+
+    Nothing else notices: the HTML still renders, every element is still
+    there, and the page simply does nothing when clicked. This asserts the
+    reference exists AND that the file behind it is actually served, because
+    a typo'd src is a 404 the page does not report.
+    """
+    page = (await client.get(path)).text
+    assert f'src="{module}"' in page
+    assert 'src="/static/js/theme.js"' in page
+    for asset in (module, "/static/js/theme.js", "/static/css/app.css"):
+        assert (await client.get(asset)).status_code == 200, asset
+
+
+@pytest.mark.parametrize("path", ["/", "/sandbox", "/sessions"])
+async def test_every_page_wears_the_same_shell(client: httpx.AsyncClient, path: str) -> None:
+    """One rail, one current-page marker, on all three pages.
+
+    Without the marker a visitor cannot tell which section they are in, and
+    with it on the wrong page they are told the wrong thing.
+    """
+    page = (await client.get(path)).text
+    assert 'class="rail"' in page
+    assert page.count('aria-current="page"') == 1
+    assert f'href="{path}" aria-current="page"' in page
