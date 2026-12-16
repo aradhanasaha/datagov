@@ -146,16 +146,25 @@ async def fetch_rows(
     200 with zero rows, so without it a typo looks exactly like "no data".
     """
     settings = settings or get_settings()
+
+    # VALIDATE BEFORE CHECKING THE KEY. Both are failures, but they are not
+    # equally useful: an unknown filter column is a caller bug that costs
+    # nothing to detect, while a missing key is an environment problem. When
+    # both are true, reporting the key first hides the bug behind a setup
+    # step, and fixing the key does not make the request correct.
+    #
+    # CI found this. The test asserting it needs no API key passed only
+    # because a key happened to be configured locally.
+    if schema is None:
+        async with session_scope() as session:
+            schema = await load_schema(session, resource_id)
+    validate_request(schema, filters, fields)
+
     if not settings.datagov_api_key:
         raise MissingApiKeyError(
             "DATAGOV_API_KEY is not set. /lists needs no key but /resource does; "
             "put it in .env (never .env.example, which is committed)."
         )
-
-    if schema is None:
-        async with session_scope() as session:
-            schema = await load_schema(session, resource_id)
-    validate_request(schema, filters, fields)
 
     # Read-through cache, keyed on the LOGICAL query rather than each page,
     # so one key serves a whole fetch instead of ten.
