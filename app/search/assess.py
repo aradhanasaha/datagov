@@ -27,6 +27,12 @@ datasets and `electricity` in 5,750, so relaxation keeps `want` and drops
 `electricity` AND THEN REPORTS that it kept the informative word. A detector
 built from df would be built from the same broken measure as the bug.
 
+The shipped rule below (dropped >= 3 and matches <= 2) fires four times across
+both sets: twice on a real miss (A10, A15) and twice on a search that had
+already found the right dataset (A12, A13). 50%. That would be tolerable if
+the downside were a wasted call, but the orchestrator keeps whichever result
+scores better, so a broader rewrite can replace the correct answer.
+
 So WEAK exists and is computed, but it is not trusted by default. Six of the
 nine misses are ranking failures anyway - the right dataset was retrieved and
 shown at rank 11 to 40 - and no query rewrite reaches those without guessing

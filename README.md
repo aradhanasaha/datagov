@@ -177,9 +177,21 @@ A15  hit=False  n=6 dropped=4 level=4 matches=1 top=6
 ```
 
 Identical on every signal retrieval produces, opposite outcomes. No threshold
-separates them, which is why the `weak` verdict exists but is not acted on by
-default: it would fire on 8 searches that had already found the right dataset,
-and constraint 5 would then let a broader rewrite replace a correct answer.
+separates them. Nine candidate rules were tried; the best reached 50%
+precision. The shipped rule (`dropped >= 3 and matches <= 2`) fires four times
+across both sets - twice on a real miss, and twice on a search that had
+already found the right dataset:
+
+```
+empty (fires by default) :  0  (none)
+weak, already correct    :  2  A12 A13
+weak, actually a miss    :  2  A10 A15
+```
+
+That is why `weak` is computed but not acted on by default. A coin flip would
+be tolerable if the downside were only a wasted call, but it is not:
+constraint 5 keeps whichever result scores better, so a broader rewrite can
+replace the correct answer on A12 or A13.
 
 The signal that *would* discriminate is co-occurrence support — `AND(want,
 delhi)` matches 0 datasets while `AND(pollut, delhi)` matches 32. It is
