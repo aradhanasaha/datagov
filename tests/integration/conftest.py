@@ -101,7 +101,16 @@ async def test_database(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
         try:
             await _ensure_database(test_url)
         except (OSError, asyncpg.PostgresError) as exc:  # pragma: no cover
-            pytest.skip(f"no database available: {type(exc).__name__}: {exc}")
+            # Locally a skip is right: someone running the unit tests without
+            # Docker up should not see 85 failures. In CI it is the worst
+            # possible outcome - every integration test skips, pytest exits 0,
+            # and the run reports green having tested nothing. That is the same
+            # shape as the eval that reported 85% retrieval while nobody could
+            # get an answer, so CI sets REQUIRE_DB=1 and gets a hard failure.
+            message = f"no database available: {type(exc).__name__}: {exc}"
+            if os.environ.get("REQUIRE_DB") == "1":
+                pytest.fail(message, pytrace=False)
+            pytest.skip(message)
         _migrate(test_url)
         async with session_scope() as session:
             await _seed(session)

@@ -1,5 +1,7 @@
 # datagov-chat
 
+[![CI](https://github.com/aradhanasaha/datagov/actions/workflows/ci.yml/badge.svg)](https://github.com/aradhanasaha/datagov/actions/workflows/ci.yml)
+
 Plain-language questions about Indian public data, answered from
 [data.gov.in](https://data.gov.in) with the source cited and the working shown.
 
@@ -409,3 +411,12 @@ A few decisions that are deliberate and would otherwise look odd:
 Streaming (FR15), authentication beyond a tester name, and deployment to AWS.
 The PRD's vector search (FR2) was deliberately replaced by BM25 — the whole
 deterministic-first premise of the project.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+The data itself is not mine: datasets come from [data.gov.in](https://data.gov.in)
+under its own terms, and every answer cites the resource it was computed from.

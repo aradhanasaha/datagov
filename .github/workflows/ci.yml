@@ -1,0 +1,115 @@
+# Lint, type-check and test on every push and pull request.
+#
+# The integration tests run here too, which is only possible because they seed
+# themselves: tests/integration/conftest.py creates `datagov_test`, applies the
+# real Alembic migration to it, and loads tests/fixtures/catalog.json - 126 real
+# data.gov.in records, committed. So CI needs a Postgres container and nothing
+# else. No 162k-row sync, no API keys.
+#
+# The tests that WOULD cost money skip themselves without their key:
+# test_planner_live needs RUN_LLM_TESTS=1 and an OpenAI key, test_fetch_live
+# needs DATAGOV_API_KEY. Neither is set here, deliberately - a public CI run
+# must not be able to spend anything.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  # So a fix can be verified without pushing a commit.
+  workflow_dispatch:
+
+# A new push to the same branch makes the previous run's answer irrelevant.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # Split from `test` so a formatting error reports in seconds instead of
+  # waiting for a database to come up.
+  lint:
+    name: ruff + mypy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - run: pip install -r requirements.txt
+
+      - name: ruff check
+        run: ruff check .
+
+      - name: ruff format
+        run: ruff format --check .
+
+      - name: mypy
+        run: mypy app scripts evals
+
+  test:
+    name: pytest
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: datagov
+          POSTGRES_PASSWORD: datagov
+          POSTGRES_DB: datagov
+        ports:
+          - 5432:5432
+        # Without this the job races the database and fails on connect.
+        options: >-
+          --health-cmd "pg_isready -U datagov"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # The containers publish on the standard ports; the local compose file
+      # uses 5433 and 6380 to stay out of the way of anything already running.
+      DATABASE_URL: postgresql+asyncpg://datagov:datagov@localhost:5432/datagov
+      TEST_DATABASE_URL: postgresql+asyncpg://datagov:datagov@localhost:5432/datagov_test
+      REDIS_URL: redis://localhost:6379/0
+      # Turn "no database, skip 85 tests, exit 0" into a hard failure. A green
+      # run that tested nothing is worse than a red one.
+      REQUIRE_DB: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - run: pip install -r requirements.txt
+
+      - name: Apply migrations to the application database
+        run: python -m alembic upgrade head
+
+      - name: pytest
+        run: pytest -q
