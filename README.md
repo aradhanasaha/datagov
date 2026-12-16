@@ -345,6 +345,7 @@ Then:
 | | |
 |---|---|
 | `http://localhost:8000` | ask questions, rate answers |
+| `http://localhost:8000/sandbox` | drive the deterministic engine by hand, no model |
 | `http://localhost:8000/sessions` | review collected test sessions |
 | `http://localhost:8000/docs` | the API |
 
@@ -363,7 +364,7 @@ python -m scripts.ask                          # interactive, follow-ups keep co
 ### Checks
 
 ```bash
-pytest                    # 365 tests; integration ones use a separate seeded database
+pytest                    # 425 tests; 85 integration ones use a separate seeded database
 ruff check . && mypy app scripts evals
 ```
 
