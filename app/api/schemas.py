@@ -118,6 +118,76 @@ class DatasetSearchResponse(BaseModel):
     datasets: list[DatasetOut] = Field(default_factory=list)
 
 
+# --- the sandbox: driving the deterministic engine by hand -----------------
+
+
+class ColumnOut(BaseModel):
+    """One column, as the sandbox needs to offer it."""
+
+    id: str
+    label: str
+    type: str
+    numeric: bool
+    # False for the plumbing data.gov.in bolts onto nearly every resource
+    # (document_id, resource_uuid, serial numbers). Still perfectly valid to
+    # filter on - just useless to suggest, so the UI hides it behind a toggle
+    # rather than dropping it.
+    suggestable: bool
+
+
+class DatasetDetailResponse(BaseModel):
+    resource_id: str
+    title: str
+    org: list[str] = Field(default_factory=list)
+    sector: list[str] = Field(default_factory=list)
+    coverage: str | None = None
+    source_url: str
+    columns: list[ColumnOut] = Field(default_factory=list)
+
+
+class AggregateRequest(BaseModel):
+    """What to compute. The same shape the planner has to produce, by hand."""
+
+    op: Literal["sum", "mean", "min", "max", "count", "none"] = "none"
+    column: str | None = None
+    group_by: list[str] = Field(default_factory=list, max_length=3)
+    filters: dict[str, str] = Field(default_factory=dict)
+    max_rows: int = Field(default=5_000, ge=1, le=20_000)
+
+
+# figures use the SAME FigureOut the chat responses use, deliberately: a
+# number shown in the sandbox and the same number quoted in an answer must
+# be the same shape, or they cannot be compared.
+class AggregateResponse(BaseModel):
+    """A computed result that states what it was computed from.
+
+    `coverage`, `rows_used` and `rows_excluded` are part of the result, not
+    diagnostics: a mean over 23 of 29 states is a different claim from a mean
+    over 29, and only the denominator distinguishes them.
+    """
+
+    resource_id: str
+    title: str
+    source_url: str
+    op: str
+    column: str | None = None
+    group_by: list[str] = Field(default_factory=list)
+    filters: dict[str, str] = Field(default_factory=dict)
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    truncated: bool = False
+    figures: list[FigureOut] = Field(default_factory=list)
+    coverage: str = ""
+    rows_fetched: int = 0
+    rows_available: int = 0
+    rows_used: int = 0
+    rows_excluded: int = 0
+    excluded_values: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    cache_hit: bool = False
+    latency_ms: int = 0
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str

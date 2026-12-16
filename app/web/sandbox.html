@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandbox · data.gov.in</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<style>
+  /* Three steps, each revealed once the one before it has an answer. A step
+     that cannot be acted on yet is hidden rather than disabled, so the page
+     never shows a row of dead controls. */
+  .step { margin-bottom: 20px; }
+  .step[hidden] { display: none; }
+  .step > h2 {
+    font-size: 13px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .04em; color: var(--text-secondary);
+    margin: 0 0 10px;
+  }
+  .step > h2 .n {
+    display: inline-grid; place-items: center;
+    width: 18px; height: 18px; margin-right: 7px;
+    border-radius: 50%; background: var(--surface-2);
+    font-size: 11px; vertical-align: -3px;
+  }
+
+  form.find { display: flex; gap: 8px; }
+  form.find input { flex: 1; }
+
+  .terms { margin: 10px 0 0; }
+  .terms code {
+    display: inline-block; margin-right: 6px; padding: 1px 7px;
+    border-radius: 999px; background: var(--surface-2); font-size: 12.5px;
+  }
+  .terms code.dropped { text-decoration: line-through; opacity: .6; }
+
+  .hits { list-style: none; margin: 12px 0 0; padding: 0; }
+  .hits li + li { margin-top: 6px; }
+  .hits button {
+    display: block; width: 100%; text-align: left; padding: 10px 12px;
+  }
+  .hits button:hover { border-color: var(--series-1); }
+  .hits button[aria-pressed="true"] {
+    border-color: var(--series-1);
+    box-shadow: inset 2px 0 0 var(--series-1);
+  }
+  .hits .title { font-weight: 600; }
+  .hits .meta { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
+  .hits .score {
+    float: right; margin-left: 10px;
+    font-size: 12.5px; color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .build { display: grid; gap: 12px; }
+  .build .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .build label { font-size: 13px; color: var(--text-secondary); min-width: 68px; }
+  .build select, .build input { min-width: 150px; }
+
+  .filters { display: grid; gap: 6px; }
+  .filters .pair { display: flex; gap: 6px; align-items: center; }
+  .filters .pair select { flex: 0 1 190px; }
+  .filters .pair input { flex: 1 1 130px; }
+  .filters .pair button { padding: 6px 10px; }
+
+  .result-meta {
+    display: flex; gap: 14px; flex-wrap: wrap;
+    margin: 0 0 14px; font-size: 13px; color: var(--text-secondary);
+  }
+  .note {
+    margin: 12px 0 0; padding: 9px 11px;
+    border-left: 3px solid var(--warning); border-radius: 0 8px 8px 0;
+    background: rgba(251, 179, 21, 0.10);
+    font-size: 13px;
+  }
+  .empty { color: var(--text-secondary); padding: 6px 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>data.gov.in</h1>
+  <nav class="tabs">
+    <a href="/">Chat</a>
+    <a href="/sandbox" aria-current="page">Sandbox</a>
+    <a href="/sessions">Sessions</a>
+  </nav>
+  <span class="spacer"></span>
+  <span class="small muted">no model involved</span>
+</header>
+
+<main>
+  <p class="muted small" style="margin:0 0 18px">
+    The deterministic engine with the model taken off. Search the catalog,
+    pick a dataset, choose a calculation, and see exactly what it was computed
+    from — the same validators and the same pandas path the chat answers use.
+  </p>
+
+  <!-- 1 ---------------------------------------------------------------- -->
+  <section class="step" id="step-find">
+    <h2><span class="n">1</span>Find a dataset</h2>
+    <form class="find" id="find">
+      <input id="q" placeholder="rainfall, mandi price, air quality…"
+             autocomplete="off" aria-label="Search the catalog">
+      <button class="primary" type="submit">Search</button>
+    </form>
+    <div id="find-out"></div>
+  </section>
+
+  <!-- 2 ---------------------------------------------------------------- -->
+  <section class="step" id="step-build" hidden>
+    <h2><span class="n">2</span>Choose a calculation</h2>
+    <div class="card build" id="build"></div>
+  </section>
+
+  <!-- 3 ---------------------------------------------------------------- -->
+  <section class="step" id="step-result" hidden>
+    <h2><span class="n">3</span>Result</h2>
+    <div id="result"></div>
+  </section>
+</main>
+
+<div class="tip" id="tip" role="status" aria-live="polite"></div>
+<script type="module" src="/static/js/sandbox.js"></script>
+</body>
+</html>

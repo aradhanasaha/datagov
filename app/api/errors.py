@@ -27,6 +27,7 @@ def error_body(code: str, message: str) -> dict[str, dict[str, str]]:
 # The PRD's codes. Named rather than inlined so a route cannot invent a new one.
 BAD_REQUEST = "invalid_input"
 UNKNOWN_SESSION = "unknown_session"
+UNKNOWN_DATASET = "unknown_dataset"
 RATE_LIMITED = "rate_limited"
 UPSTREAM_DATA = "datagov_error"
 UPSTREAM_LLM = "llm_unavailable"

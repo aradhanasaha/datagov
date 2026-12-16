@@ -17,10 +17,11 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.errors import BAD_REQUEST, INTERNAL, ApiError, error_body
-from app.api.routes import chat, datasets, feedback, health, sessions
+from app.api.routes import chat, datasets, feedback, health, sandbox, sessions
 from app.cache.redis_cache import close as close_redis
 from app.config import get_settings
 from app.db.session import dispose_engine
@@ -134,8 +135,13 @@ app.include_router(chat.router)
 app.include_router(sessions.router)
 app.include_router(datasets.router)
 app.include_router(feedback.router)
+app.include_router(sandbox.router)
 
 WEB_DIR = pathlib.Path(__file__).parent / "web"
+
+# Shared stylesheet and ES modules. A mount rather than a route per file; the
+# HTML pages keep their own routes so each can say what it is for.
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
 @app.get("/", include_in_schema=False)
@@ -147,6 +153,19 @@ async def index() -> FileResponse:
     with the PRD's same-origin CORS policy.
     """
     return FileResponse(WEB_DIR / "index.html", media_type="text/html")
+
+
+@app.get("/sandbox", include_in_schema=False)
+async def sandbox_page() -> FileResponse:
+    """Drive the deterministic engine by hand.
+
+    The chat path with the two LLM calls taken off: search the catalog, pick a
+    dataset, choose a calculation, see what it was computed from. It is the
+    honest view of the retrieval and compute layers, and the tool for deciding
+    whether a wrong answer came from the planner choosing badly or from the
+    computation - which previously meant writing a throwaway script.
+    """
+    return FileResponse(WEB_DIR / "sandbox.html", media_type="text/html")
 
 
 @app.get("/sessions", include_in_schema=False)
