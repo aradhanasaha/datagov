@@ -10,6 +10,7 @@ import pytest
 
 from app.search.bm25 import (
     CONFIRM_BOOST_WEIGHT,
+    MIN_SUPPORT,
     STATE_BOOST,
     bm25_score,
     confirm_boost,
@@ -206,3 +207,109 @@ def test_several_absent_terms_are_ordered_deterministically() -> None:
 
 def test_all_terms_absent_still_returns_them_all() -> None:
     assert relaxation_order({"b": 0, "a": 0}) == ["a", "b"]
+
+
+# --- co-occurrence support -------------------------------------------------
+#
+# Document frequency says how RARE a word is. It cannot say whether the word
+# has anything to do with the rest of the question, and that gap is what made
+# "i want to know about delhi pollution data" search for `want & know`: both
+# are rare, so df protected them to the last, and both co-occur with nothing.
+#
+# The dfs and support counts below are the measured ones from the live
+# catalog of 162,243 datasets, not invented numbers.
+
+DELHI_POLLUTION_DFS = {"know": 6, "want": 19, "pollut": 853, "delhi": 3_839}
+DELHI_POLLUTION_SUPPORT = {"know": 0, "want": 0, "pollut": 32, "delhi": 32}
+
+
+def test_df_alone_keeps_the_filler_and_drops_the_topic() -> None:
+    """The bug, pinned. Relaxation drops from the END, so df-only ordering
+    gives up `pollution` and `delhi` and searches for `want & know`."""
+    order = relaxation_order(DELHI_POLLUTION_DFS)
+    assert order[:2] == ["know", "want"]
+    assert order[-2:] == ["pollut", "delhi"]
+
+
+def test_support_drops_the_filler_and_keeps_the_topic() -> None:
+    """The fix. The two words that co-occur with nothing go to the end, so
+    relaxation gives them up first and keeps the two that belong together."""
+    order = relaxation_order(DELHI_POLLUTION_DFS, DELHI_POLLUTION_SUPPORT)
+    assert order[:2] == ["pollut", "delhi"]
+    assert order[-2:] == ["know", "want"]
+
+
+def test_an_unsupported_term_is_still_tried_before_it_is_dropped() -> None:
+    """Being disconnected from the other words is evidence, not proof, so an
+    unsupported term stays in the list - at level 0 it is still required."""
+    order = relaxation_order(DELHI_POLLUTION_DFS, DELHI_POLLUTION_SUPPORT)
+    assert set(order) == set(DELHI_POLLUTION_DFS)
+
+
+def test_support_at_the_threshold_counts_as_supported() -> None:
+    """`kerala` in "how many people died of covid in kerala" has support
+    exactly 2. It is the term that pins MIN_SUPPORT: one lower and it would
+    be discarded as filler."""
+    assert MIN_SUPPORT == 2
+    order = relaxation_order({"kerala": 3_917, "covid": 194}, {"kerala": 2, "covid": 8})
+    assert order == ["covid", "kerala"]
+    order = relaxation_order({"kerala": 3_917, "covid": 194}, {"kerala": 1, "covid": 8})
+    assert order == ["covid", "kerala"]
+
+
+def test_rarity_still_orders_the_supported_terms() -> None:
+    """Support is a gate, not a ranking. Above the threshold every term is
+    equal and df decides, because grading by support was measured wrong: on
+    "so2 chhattisgarh 2013" the pollutant has less support than the state."""
+    dfs = {"so2": 703, "chhattisgarh": 4_280}
+    order = relaxation_order(dfs, {"so2": 27, "chhattisgarh": 105})
+    assert order == ["so2", "chhattisgarh"]
+
+
+def test_an_absent_term_is_dropped_before_a_merely_disconnected_one() -> None:
+    """df 0 can never match anything; support 0 can still match alone."""
+    dfs = {"bitcoin": 0, "want": 19, "rainfall": 70}
+    order = relaxation_order(dfs, {"bitcoin": 0, "want": 0, "rainfall": 5})
+    assert order == ["rainfall", "want", "bitcoin"]
+
+
+def test_support_for_an_unlisted_term_is_treated_as_none() -> None:
+    """A term missing from the support map has demonstrated no co-occurrence,
+    so it is unsupported rather than silently exempt."""
+    order = relaxation_order({"rare": 5, "topic": 900}, {"topic": 40})
+    assert order == ["topic", "rare"]
+
+
+def test_omitting_support_keeps_the_previous_ordering() -> None:
+    """A caller that cannot afford the extra query degrades to df-only."""
+    dfs = {"annual": 2_679, "rainfall": 70, "subdivision": 13}
+    assert relaxation_order(dfs, None) == relaxation_order(dfs)
+
+
+def test_unsupported_terms_are_ordered_deterministically_among_themselves() -> None:
+    order = relaxation_order({"bbb": 5, "aaa": 5, "topic": 900}, {"topic": 9})
+    assert order == ["topic", "aaa", "bbb"]
+
+
+def test_every_term_unsupported_falls_back_to_rarity() -> None:
+    """When nothing co-occurs the gate tells the terms apart no better than
+    df does, and the order must not become arbitrary."""
+    dfs = {"annual": 2_679, "rainfall": 70, "subdivision": 13}
+    order = relaxation_order(dfs, dict.fromkeys(dfs, 0))
+    assert order == ["subdivision", "rainfall", "annual"]
+
+
+def test_a_term_in_one_dataset_is_judged_against_what_it_could_reach() -> None:
+    """A word appearing in exactly one dataset cannot co-occur with anything
+    twice. Judged against MIN_SUPPORT flatly it would always look like filler,
+    and a word in one dataset is the most informative word there is - matching
+    it pins the answer. So it needs only to share its single dataset."""
+    dfs = {"ambient": 1, "quality": 900}
+    assert relaxation_order(dfs, {"ambient": 1, "quality": 40}) == ["ambient", "quality"]
+
+
+def test_a_term_in_one_dataset_sharing_nothing_is_still_filler() -> None:
+    """The other half: support 0 on a df-1 term means its one dataset holds
+    none of the other words, which is the evidence the rule is looking for."""
+    dfs = {"oddity": 1, "quality": 900}
+    assert relaxation_order(dfs, {"oddity": 0, "quality": 40}) == ["quality", "oddity"]

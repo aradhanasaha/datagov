@@ -74,11 +74,40 @@ Measured on the full catalog:
 'rainfall & district'   Bitmap Index Scan,     15 rows,       9.6 ms
 ```
 
-When too little matches, terms are dropped **least-informative first**, using
-document frequencies the sync precomputes. There is a floor: at least two
-matched terms, whatever the question's length. Below it the system returns
-"no dataset fits" with the closest matches and **spends nothing** — no LLM call
-is made at all.
+When too little matches, terms are dropped **least-informative first**. Which
+term that is takes **two** signals, because document frequency alone gets it
+badly wrong. df says how rare a word is across 162,243 datasets; it cannot say
+whether the word has anything to do with the rest of the question:
+
+```
+"i want to know about delhi pollution data"
+  word        df        co-occurs with      df says        support says
+  know         6        nothing             most informative   filler
+  want        19        nothing             informative        filler
+  pollution  853        delhi (32)          drop it            topic
+  delhi    3,839        pollution (32)      drop it first      topic
+```
+
+Relaxation duly gave up both topic words and searched the catalog for
+`want & know`. The second signal is **co-occurrence support**: how many
+datasets a term shares with some other term of the same question. A term below
+the threshold sorts last and is given up first, so the question now retrieves
+*Location wise daily Ambient Air Quality of Delhi* instead of the
+*Know India Programme*.
+
+Support is a **gate, not a ranking**. Above the threshold every term is equal
+and df decides. Grading by support was measured and is wrong: on
+`so2 chhattisgarh 2013` the pollutant has support 27 against the state's 105,
+so ordering by it would give up the pollutant and keep the state.
+
+The probe costs one round trip, with `LIMIT 2` inside it — the rule only asks
+whether a term co-occurs *at all*, so counting past the threshold is work whose
+answer is never read. Median 6 ms, 85 ms on a nine-term question, and **+19 ms
+on median retrieval end to end**.
+
+There is a floor on top of all this: at least two matched terms, whatever the
+question's length. Below it the system returns "no dataset fits" with the
+closest matches and **spends nothing** — no LLM call is made at all.
 
 That floor exists because one term is not enough signal. `compare` appears in
 1 of 162,243 datasets, so relaxing to a single term once made
@@ -294,6 +323,29 @@ is distinctive but because nobody titles a dataset "across". Relaxation drops
 the commonest term first, so "electricity price per unit across states" relaxed
 to `across & price`.
 
+**And a filler list cannot fix that in general.** `across` was handled by
+adding it to a stop list; `want`, `know` and `specific` were not on it, and no
+list written in advance ever covers the next word. The structural answer is
+co-occurrence support, above — the one signal in this system **not** derived
+from document frequency. It was measured against all forty eval questions plus
+five real typed ones before being shipped:
+
+```
+flagged as filler   want (0), know (0), specific (1), 1950 (0)
+false positives     0 of 40 eval questions
+eval result         identical before and after — byte for byte
+fixed               "i want to know about delhi pollution data"
+still broken        "how many people died of covid in kerala"
+```
+
+That last line is the honest limit. Support is pairwise, so `died` and `people`
+prop each other up at 8 and 5, both survive, and df then drops `covid` and
+`kerala` for being commoner. A fixed-point pass would close it.
+
+The threshold is 2, and it is pinned from both sides rather than tuned:
+`specific` has support 1 and must go, `kerala` has support 2 and must stay.
+One dataset either way and the rule would need rethinking, not retuning.
+
 Two things about relaxation changed with them. A relaxed term had stopped being
 *scored* as well as required, so dropping `illiterate` left the one dataset
 about the education background of juveniles indistinguishable from 132 merely
@@ -366,7 +418,7 @@ python -m scripts.ask                          # interactive, follow-ups keep co
 ### Checks
 
 ```bash
-pytest                    # 425 tests; 85 integration ones use a separate seeded database
+pytest                    # 449 tests; 97 integration ones use a separate seeded database
 ruff check . && mypy app scripts evals
 ```
 

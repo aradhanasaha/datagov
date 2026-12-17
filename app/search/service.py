@@ -13,6 +13,11 @@ Stage B  scoring, in Python: BM25 over the handful of candidates, using global
 
 When nothing matches, terms are dropped one at a time, least informative
 first, and the result records what was dropped so the caller can tell the user.
+"Least informative" is judged by two signals, not one: document frequency, and
+co-occurrence support - how many datasets a term shares with another term of
+the same query. df alone protects a rare word that has nothing to do with the
+question, which is how "i want to know about delhi pollution data" came to
+search for `want & know`. See `relaxation_order` and `_term_support`.
 """
 
 import json
@@ -27,7 +32,13 @@ from sqlalchemy.types import Text
 
 from app.db.models import TEXT_SEARCH_CONFIG
 from app.db.session import session_scope
-from app.search.bm25 import bm25_score, confirm_boost, relaxation_order, state_boost
+from app.search.bm25 import (
+    MIN_SUPPORT,
+    bm25_score,
+    confirm_boost,
+    relaxation_order,
+    state_boost,
+)
 from app.search.types import Candidate, SearchRequest, SearchResult
 from app.search.years import YearRange, extract_years
 
@@ -67,6 +78,29 @@ _LEXEMES_SQL = text(
 )
 
 _STATS_SQL = text("SELECT n_docs, avgdl FROM corpus_stats WHERE id = 1")
+
+# Co-occurrence support: for each PAIR of query lexemes, how many datasets
+# contain both. One round trip for every pair, and the inner LIMIT is what
+# makes it affordable.
+#
+# LIMIT :cap, not a true count. The ordering rule only asks whether a term
+# co-occurs with another AT ALL (MIN_SUPPORT is 2), so counting past the
+# threshold is work whose answer is never read. Postgres stops the scan there.
+# Measured over the 40-question eval set: median 6 ms, worst 85 ms on a
+# nine-term question, against a 5.5 s p95 for the whole turn.
+#
+# The tsquery strings are built in Python by lexeme_tsquery and passed as a
+# parameter array, so no lexeme is ever concatenated into SQL text.
+_SUPPORT_SQL = text(
+    "SELECT p.i AS i, p.j AS j, "
+    "  (SELECT count(*) FROM ("
+    "     SELECT 1 FROM datasets d "
+    "      WHERE d.search_vec @@ CAST(p.qry AS tsquery) "
+    "      LIMIT :cap) s) AS n "
+    "FROM unnest("
+    "  CAST(:qrys AS text[]), CAST(:lefts AS int[]), CAST(:rights AS int[])"
+    ") AS p(qry, i, j)"
+)
 
 _CANDIDATES_SQL = (
     "SELECT d.resource_id, d.title, d.org, d.sector, "
@@ -254,6 +288,54 @@ async def resolve_known_terms(
     return known, unknown
 
 
+async def _term_support(session: AsyncSession, lexemes: list[str]) -> dict[str, int]:
+    """How many datasets each term shares with its best partner in the query.
+
+    This is the signal document frequency cannot provide. df says how rare a
+    word is across 162,243 datasets; support says whether the word has
+    anything to do with the OTHER words in this question. See
+    `relaxation_order` for what goes wrong without it.
+
+    Support is the PAIRWISE MAXIMUM, not the count against the OR of every
+    other term, and the difference decides real cases. Against an OR, a word
+    picks up support from the query's own filler: `specific` in "Air quality
+    measurements (SO2/NO2/PM10/PM) specific to Delhi" scores 2 against the OR
+    and would survive, but its best single partner holds 1. A term earns its
+    place by belonging with SOME other term, not by brushing against the union
+    of all of them.
+
+    Capped at MIN_SUPPORT, because every value above the threshold is treated
+    alike. Grading support instead of thresholding it was measured and is
+    WRONG: on "so2 chhattisgarh 2013" the topic word `so2` has support 27
+    against `chhattisgarh`'s 105, so ordering by support would give up the
+    pollutant and keep the state. Support answers "does this word belong to
+    the question", and nothing more.
+    """
+    pairs = [(i, j) for i in range(len(lexemes)) for j in range(i + 1, len(lexemes))]
+    if not pairs:
+        return dict.fromkeys(lexemes, 0)
+
+    rows = (
+        await session.execute(
+            _SUPPORT_SQL,
+            {
+                "qrys": [lexeme_tsquery([lexemes[i], lexemes[j]], "&") for i, j in pairs],
+                "lefts": [i for i, _ in pairs],
+                "rights": [j for _, j in pairs],
+                "cap": MIN_SUPPORT,
+            },
+        )
+    ).all()
+
+    support = dict.fromkeys(lexemes, 0)
+    for row in rows:
+        count = int(row.n)
+        for index in (int(row.i), int(row.j)):
+            term = lexemes[index]
+            support[term] = max(support[term], count)
+    return support
+
+
 async def _corpus_stats(session: AsyncSession) -> tuple[int, float]:
     row = (await session.execute(_STATS_SQL)).one_or_none()
     if row is None:
@@ -375,8 +457,18 @@ async def _search(request: SearchRequest, session: AsyncSession) -> SearchResult
         return SearchResult()
 
     n_docs, avgdl = await _corpus_stats(session)
+
+    # Co-occurrence support, which df cannot express. Skipped below three
+    # terms: with two, the single pair gives both terms the same support, so
+    # the ordering it produces is the df ordering and the round trip buys
+    # nothing.
+    support = await _term_support(session, list(dfs)) if len(dfs) > 2 else None
+
     # Years leave the AND filter entirely and become a sort tier. See _YEAR.
-    ordered, years = _years_last(relaxation_order(dfs))  # rarest first, years last
+    # _years_last runs OUTSIDE the support ordering deliberately: a year that
+    # is also unsupported is already last, and a year that does co-occur still
+    # belongs after the topic words, because a year is never the topic.
+    ordered, years = _years_last(relaxation_order(dfs, support))
     state_tsquery = _state_tsquery(request.prefer_state)
 
     total_terms = len(ordered)

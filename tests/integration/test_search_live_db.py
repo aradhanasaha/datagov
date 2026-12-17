@@ -1,6 +1,6 @@
 """Search tests against the seeded test database.
 
-The corpus is tests/fixtures/catalog.json - 126 real data.gov.in records, not
+The corpus is tests/fixtures/catalog.json - 140 real data.gov.in records, not
 invented ones, so the behaviour exercised here is the behaviour that happens on
 the full catalog. Setup and teardown live in conftest.py.
 
@@ -331,7 +331,7 @@ async def test_a_short_list_means_relaxation_ran_out_not_that_it_stopped() -> No
     and because something came back, relaxation never ran and the planner was
     handed one candidate instead of ten.
 
-    Asserted as a contract rather than a count, because the 126-record
+    Asserted as a contract rather than a count, because the 140-record
     fixture genuinely has only one match for some queries: if the list came
     back short, it must be because relaxation reached the coverage floor,
     never because it stopped early at the first level that matched.

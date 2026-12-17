@@ -8,7 +8,7 @@ What this does, once per session:
   1. creates `datagov_test` if it does not exist
   2. applies the real Alembic migration to it (in a subprocess, because
      alembic's env.py runs its own asyncio loop)
-  3. seeds it from tests/fixtures/catalog.json - 126 REAL records covering the
+  3. seeds it from tests/fixtures/catalog.json - 140 REAL records covering the
      topics the tests use - and rebuilds term_df and corpus_stats
 
 and for every test, repoints the application's settings at that database.
